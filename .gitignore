@@ -1,0 +1,19 @@
+# Runtime binaries are supplied separately.
+*.exe
+*.dll
+
+# Runtime settings, local logs and test outputs.
+log/
+logs/
+client.json
+iperf3.path
+tests/results/
+work/
+*.tmp
+*.log
+
+# Local editor and OS state.
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,17 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  summary:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test summary in Windows PowerShell 5.1
+        shell: powershell
+        run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/Test-Summary.ps1
