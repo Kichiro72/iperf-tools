@@ -1,0 +1,21 @@
+# Changelog
+
+[Русский](CHANGELOG.md)
+
+## 4.7.0
+
+- The main menu now has client and server sections, each with repeat and edit actions for the last launch.
+- Clients and servers can run in the current window or a separate one, with independent settings.
+- Refreshed the interface, added Dracula, Nord and GitHub Light themes, and an iperf3 path setting.
+- Simplified stopping tests and saving results. Logs now live alongside settings.
+- Fixed summaries for TCP, UDP and bidirectional tests; improved handling of startup failures, occupied ports and settings write errors.
+
+## 4.6.0
+
+- Added Russian and English interfaces, first-run language selection and an options menu.
+- Language and appearance settings persist between runs.
+
+## 4.5.2
+
+- Fixed measurement summaries, including bidirectional tests and different bitrate units.
+- Refined the behavior when stopping an idle server.

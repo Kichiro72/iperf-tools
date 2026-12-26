@@ -1,69 +1,47 @@
 # iperf-tools
 
-English | [Русский](README.md)
+[Русский](README.md) · [Download 4.7.0](https://github.com/Kichiro72/iperf-tools/releases/latest) · [Changelog](CHANGELOG.en.md)
 
-A Windows console interface for **iperf3**, with Russian and English UI.
-
-Current stable version: **4.6.0** — [iperf-tools-v4.6.0.bat](iperf-tools-v4.6.0.bat).
-
-## Features
-
-- Run a client or a server, with a separate server window.
-- Repeat and edit the last client test.
-- Enter options manually or pick common options from a list.
-- Check server ports and select an alternative when a port is busy.
-- IPv4, IPv6, TCP, UDP, reverse and bidirectional tests.
-- Compact summaries, including separate bidirectional results.
-- Save results with clear interrupted/truncated output notices.
-- Remember your language and console color theme.
+A Windows console interface for iperf3. Run clients and servers, repeat measurements and save results without typing commands each time.
 
 ## Getting started
 
-1. Put the BAT beside your `iperf3.exe` and its required DLLs. You can also select the executable at startup.
-2. Run the BAT.
-3. On first launch, select **2 — English**. Language selection is remembered.
-4. Choose a test. The default server port is `5201`.
+1. Download `iperf-tools-v4.7.0.bat` from the [release](https://github.com/Kichiro72/iperf-tools/releases/tag/v4.7.0).
+2. Place a working `iperf3.exe` and its required DLLs next to the BAT, or select the EXE path in the app.
+3. Run the BAT and choose a language.
 
-The iperf executable and DLLs are not included. The application was tested with Windows PowerShell 5.1 and iperf 3.21.
+Requires Windows and Windows PowerShell 5.1. iperf3 is not included. Tested on Windows 11 with iperf3 3.21.
 
-## Menu and controls
+## Features
 
-| Item | Action |
-|---|---|
-| 1 | New client test |
-| 2 | Server in a separate window |
-| 3 | Repeat the last client test |
-| 4 | Edit the last test |
-| 5 | Options: language and appearance |
+- Client and server sections with new, repeat and edit actions for each.
+- Run in the current window or a separate one. Client and server settings are independent; both use separate windows by default.
+- Additional iperf3 arguments, including UDP, parallel streams and bidirectional tests.
+- A compact measurement summary and optional logging of the original output.
+- Russian and English interfaces, with Dracula, Nord and GitHub Light themes.
+- An iperf3 path setting and server port availability checks.
 
-Items 3 and 4 require a saved client. Esc returns to the previous input field or to the menu. Enter accepts a default or retains the current value when editing. In the options input field, `?` opens the picker and `-` clears the options.
+## Controls
 
-During a test, Q or Esc stops iperf. After a test, S saves the result; Enter or Esc skips saving. Russian-layout equivalents are also recognized.
+Press an item number in the main menu without Enter. In forms, Enter accepts the suggested value and Esc goes back. During a test, Q or Esc stops iperf3. After a measurement, S saves the result; Enter or Esc skips saving.
 
-**Options → Language** switches the UI. **Options → Appearance** offers Classic (yellow on dark gray), Dark (gray on black), and Light (black on white). Themes change console colors, not Windows Terminal settings. New server windows inherit their parent's active language and theme.
+iperf3 output and system errors retain their original language.
 
-The wrapper's UI and saved-result notices are translated. Raw iperf output and operating-system exception messages retain their original language.
+## Settings and logs
 
-## Stored data
+Files are stored in `%LOCALAPPDATA%\iperf-tools`:
 
-- Last client: `%LOCALAPPDATA%\iperf-tools\client.json`.
-- Remembered executable: `%LOCALAPPDATA%\iperf-tools\iperf3.path`.
-- Language/theme: `%LOCALAPPDATA%\iperf-tools\preferences.json`.
-- Results: the `log` folder beside the selected `iperf3.exe`.
+| File or folder | Contents |
+| --- | --- |
+| `preferences.json` | Language, theme and window modes |
+| `client.json`, `server.json` | Last launch settings |
+| `iperf3.path` | Selected iperf3 path |
+| `log` | Saved results |
 
-Result files retain the original iperf output. When `--logfile` is supplied, iperf manages that file and the wrapper does not offer a duplicate save.
+The saved EXE path is checked first, followed by the BAT folder and `PATH`. Candidates that fail to run are skipped. You can change the path in options.
 
-## Tests
+With `--logfile`, iperf3 manages the log; the wrapper does not offer a second save.
 
-These tests do not require iperf or send network traffic:
+## Development
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Summary.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Interface.ps1
-```
-
-They run 28 checks covering summaries, both languages, formatting, preferences and concurrent writes. Output goes to the ignored `tests/results/` directory. A further 40 checks were run locally, including 11 full-console scenarios with real iperf; see [the testing report](docs/TESTING.md).
-
-Stopping is forceful, so interrupted JSON may be incomplete. The retained output buffer is limited to about 4 MiB of character data. Partial text summaries show the last available interval. A persistent JSON server cannot always confirm its active measurement when stopped, so potentially stale statistics are not presented as current.
-
-Profiles, test history and autosave are planned for 4.7.0 and are not implemented yet. See [the roadmap](ROADMAP.md). Version 4.5.2 remains available through its tag and release.
+[Testing](docs/TESTING.en.md) · [Report a bug](https://github.com/Kichiro72/iperf-tools/issues)

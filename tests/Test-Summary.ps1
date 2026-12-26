@@ -1,11 +1,11 @@
-﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.6.0.bat'))
+﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.7.0.bat'))
 $ErrorActionPreference='Stop'
  $path=$ScriptPath
 $body=([IO.File]::ReadAllText($path)-split '(?m)^#!powershell\r?$',2)[1]
 $ast=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$null,[ref]$null)
 foreach($node in $ast.EndBlock.Statements){if($node -is [Management.Automation.Language.FunctionDefinitionAst]){. ([scriptblock]::Create($node.Extent.Text))}}
 $r=New-Object Collections.Generic.List[object]
-function Write-Host{param($Object,[switch]$NoNewline);[void]$script:capture.AppendLine([string]$Object)}
+function Write-UiText{param($Object,[switch]$NoNewline);[void]$script:capture.AppendLine([string]$Object)}
 function Output($text,$cancelled=$false,$role='client'){$script:capture=[Text.StringBuilder]::new();Show-TestSummary ([Text.StringBuilder]::new($text)) $cancelled 0 $false $role;return $script:capture.ToString()}
 function Assert($ok,$msg){if(!$ok){throw $msg}}
 function Check($name,[scriptblock]$test){try{&$test;$r.Add([pscustomobject]@{Test=$name;Result='PASS';Detail=''})}catch{$r.Add([pscustomobject]@{Test=$name;Result='FAIL';Detail=$_.Exception.Message})}}

@@ -1,4 +1,4 @@
-﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.6.0.bat'))
+﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.7.0.bat'))
 $ErrorActionPreference='Stop'
 $ScriptPath=(Resolve-Path -LiteralPath $ScriptPath).Path
 $source=[IO.File]::ReadAllText($ScriptPath)
@@ -12,7 +12,7 @@ $root=$testRoot
 $results=New-Object Collections.Generic.List[object]
 function Assert($ok,$message){if(!$ok){throw $message}}
 function Check($name,[scriptblock]$test){try{&$test;$results.Add([pscustomobject]@{Test=$name;Result='PASS';Detail=''})}catch{$results.Add([pscustomobject]@{Test=$name;Result='FAIL';Detail=$_.Exception.Message})}}
-function Write-Host {param($Object,[switch]$NoNewline);[void]$script:captured.AppendLine([string]$Object)}
+function Write-UiText {param($Object,[switch]$NoNewline);[void]$script:captured.AppendLine([string]$Object)}
 function Summary($text,$language){Set-UiLanguage $language;$script:captured=[Text.StringBuilder]::new();Show-TestSummary ([Text.StringBuilder]::new($text)) $false 0 $false;return $script:captured.ToString()}
 Initialize-Messages
 Check 'All message keys have RU and EN with matching format placeholders' {
@@ -41,10 +41,10 @@ Check 'No untranslated Russian UI strings outside catalog and language selector'
 }
 Check 'English substitution, formatting and default option labels' {
     Set-UiLanguage en
-    Assert ((Get-Text Text005 @('-p')) -eq 'Choose the mode and port in the menu. Remove -p.') 'Argument formatting'
-    Assert ((Get-Text Text048 @('Duration','30')) -eq '  > Duration (Enter: 30, Esc: cancel)') 'Multiple arguments'
+    Assert ((Get-Text ModePortInMenu @('-p')) -eq 'Choose the mode and port in the menu. Remove -p.') 'Argument formatting'
+    Assert ((Get-Text OptionValuePrompt @('Duration','30')) -eq '  ▸ Duration (Enter: 30, Esc: cancel)') 'Multiple arguments'
     Assert ((Get-Text KeepAddress @('::1')) -eq ' (Enter: ::1)') 'Address hint'
-    Assert ((Get-Text Text051) -eq 'default') 'Nested default label'
+    Assert ((Get-Text DefaultValue) -eq 'default') 'Nested default label'
 }
 Check 'English TCP summary and decimal separator' {
     $o=Summary '[5] 0-1.25 sec 1.5 MBytes 8.25 Mbits/sec receiver' en
@@ -73,7 +73,7 @@ Check 'Saving language and theme preserves the other selection' {
     $p=Read-UiPreferences;Assert ($p.language -eq 'en' -and $p.theme -eq 'dark') 'Selection lost'
     Save-UiPreference language ru;$p=Read-UiPreferences;Assert ($p.language -eq 'ru' -and $p.theme -eq 'dark') 'Language reset theme'
     Save-UiPreference theme light;$p=Read-UiPreferences;Assert ($p.language -eq 'ru' -and $p.theme -eq 'light') 'Theme reset language'
-    Assert (@(Get-ChildItem -LiteralPath $root -Filter '*.tmp').Count -eq 0) 'Temporary file left over'
+    $leftovers=@(Get-ChildItem -LiteralPath $root -Filter '*.tmp');Assert ($leftovers.Count -eq 0) ('Temporary file left over: '+(($leftovers|ForEach-Object{$_.FullName+' extension='+$_.Extension}) -join ', '))
 }
 Check 'Concurrent preference writes preserve language and theme' {
     $jobRoot=Join-Path $testRoot 'parallel'
@@ -92,17 +92,29 @@ Check 'Concurrent preference writes preserve language and theme' {
     $saved=Get-Content (Join-Path $jobRoot 'preferences.json') -Raw|ConvertFrom-Json
     Assert ($saved.language -eq 'en' -and $saved.theme -eq 'dark') 'Parallel update lost a field'
 }
-Check 'Invalid preferences are rejected without overwriting' {
+Check 'Invalid preferences recover only after exact backup' {
     $validRoot=$root
     try {
         $root=Join-Path $testRoot 'invalid';[void][IO.Directory]::CreateDirectory($root)
         foreach($bad in @('null','[]','1','"text"','{"language":"es"}','{"theme":"invalid"}','{"language":["en"]}')){
             $path=Join-Path $root 'preferences.json';[IO.File]::WriteAllText($path,$bad)
             $rejected=$false;try{$null=Read-UiPreferences}catch{$rejected=$true};Assert $rejected ('Accepted '+$bad)
-            $rejected=$false;try{Save-UiPreference language en}catch{$rejected=$true};Assert $rejected 'Corrupt file overwritten'
-            Assert ([IO.File]::ReadAllText($path) -eq $bad) 'Corrupt data changed'
+            Save-UiPreference language en
+            Assert ([IO.File]::ReadAllText($script:RecoveredPreferencesBackup) -eq $bad) 'Backup differs from original'
+            $fixed=Read-UiPreferences;Assert ($fixed.language -eq 'en') 'Recovery did not persist selection'
         }
     } finally {$root=$validRoot}
+}
+Check 'Read access errors do not trigger recovery or overwrite' {
+    $oldRoot=$root
+    $root=Join-Path $testRoot 'locked';[void][IO.Directory]::CreateDirectory($root);$path=Join-Path $root 'preferences.json';$content='{"language":"en","theme":"dark"}';[IO.File]::WriteAllText($path,$content)
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{$failed=$false;try{Save-UiPreference language ru}catch{$failed=$true};Assert $failed 'Locked file accepted';Assert (!$script:RecoveredPreferencesBackup) 'I/O error classified as corruption'}finally{$stream.Dispose()}
+    try{Assert ([IO.File]::ReadAllText($path) -eq $content) 'Locked data changed';Assert (@(Get-ChildItem $root -Filter '*.bak').Count -eq 0) 'Unnecessary backup'}finally{$root=$oldRoot}
+}
+Check 'Readable message identifiers and no batch color flash' {
+    Assert (@($script:Messages.Keys|Where-Object {$_ -match '^Text\d{3}$'}).Count -eq 0) 'Numeric message IDs remain'
+    Assert ($source -notmatch '(?im)^\s*color\s+') 'Batch overrides the saved palette'
 }
 Check 'Server state is shared by summary and idle detection' {
     $state=Get-ServerState "Server listening on 5201 (test #1)`nAccepted connection from one`nServer listening on 5201 (test #2)"
