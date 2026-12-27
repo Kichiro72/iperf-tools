@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.md)
 
+## 4.8.0
+
+- Added client and server profiles with save, run, edit, rename and delete actions.
+- Save a profile after a test or from the last settings. Replacement confirmation shows both sets of settings.
+- Fixed Russian name input and restoration of the results screen after saving a profile.
+- Nord is now the default theme. Existing theme selections are preserved.
+
 ## 4.7.0
 
 - The main menu now has client and server sections, each with repeat and edit actions for the last launch.

@@ -4,6 +4,7 @@ log/
 logs/
 client.json
 server.json
+profiles.json
 preferences.json
 iperf3.path
 tests/results/
@@ -16,6 +17,6 @@ Thumbs.db
 Desktop.ini
 iperf-tools-dev*.bat
 iperf-tools-v*.bat
-!iperf-tools-v4.7.0.bat
+!iperf-tools-v4.8.0.bat
 tests/Test-*-dev*.ps1
 tests/Test-Interface-4.*.ps1

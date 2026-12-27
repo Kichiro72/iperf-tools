@@ -1,4 +1,4 @@
-﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.7.0.bat'))
+﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.8.0.bat'))
 $ErrorActionPreference='Stop'
 $ScriptPath=(Resolve-Path -LiteralPath $ScriptPath).Path
 $source=[IO.File]::ReadAllText($ScriptPath)
@@ -66,7 +66,7 @@ Check 'Validation exceptions use active language' {
 }
 Check 'Missing preferences do not create files' {
     $p=Read-UiPreferences
-    Assert ($null -eq $p.language -and $p.theme -eq 'classic' -and !(Test-Path -LiteralPath $root)) 'Default read created files'
+    Assert ($null -eq $p.language -and $p.theme -eq 'dark' -and !(Test-Path -LiteralPath $root)) 'Default read created files'
 }
 Check 'Saving language and theme preserves the other selection' {
     Save-UiPreference language en;Save-UiPreference theme dark

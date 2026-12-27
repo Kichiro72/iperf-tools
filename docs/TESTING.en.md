@@ -7,6 +7,7 @@ Run the automated checks in Windows PowerShell 5.1 from the repository root:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Summary.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Interface.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Profiles.ps1
 ```
 
 The first suite checks output parsing and summaries for TCP, UDP and bidirectional tests. The second covers translations, format placeholders, settings and server state. Results are written to `tests/results`. GitHub Actions runs the same checks.
@@ -24,8 +25,10 @@ Network checks require a working iperf3. Use `127.0.0.1` and an available port t
 5. Change the language, theme and window modes, then restart the app.
 6. Check UDP, IPv6, `--bidir` and `--logfile` if your iperf3 build supports them.
 
-## 4.7.0 coverage
+## 4.8.0 coverage
 
 Before release, the working build was tested on Windows 11 with iperf3 3.21: current and separate windows, stopping, saving, port conflicts and settings write failures. Automated checks are repeated for the file with the final version number.
 
 Closing a window with its close button should be checked separately. Child process cleanup uses a Windows Job Object; if unavailable, the app warns and continues in fallback mode.
+
+Profile checks cover writes, edits, deletion, cross-process conflicts, damaged entries and results screen restoration. Before 4.8.0, a full local network run and profile window checks with Russian names were completed; subsequent changes received targeted checks. Clipboard paste and held keys in Windows Terminal have not been separately tested.

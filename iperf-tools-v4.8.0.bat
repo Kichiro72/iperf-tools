@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "IPERF_TOOL_VERSION=4.7.0"
+set "IPERF_TOOL_VERSION=4.8.0"
 title iperf3 tools v%IPERF_TOOL_VERSION%
 set "IPERF_TOOL_FILE=%~f0"
 set "IPERF_MODE=%~1"
@@ -11,6 +11,7 @@ exit /b %errorlevel%
 function Get-ToolLimits {
     if(!$script:ToolLimits){
         $script:ToolLimits=@{
+            ProfilesBytes=262144; ProfilesCount=100; ProfileNameCharacters=64; ProfileOptionsCharacters=8192; ProfilesPageItems=4
             PreferencesBytes=4096; SettingsBytes=65536; ErrorTailBytes=65536; ResultCharacters=2097152
             EvictCharacters=65536; ReadCharacters=4096; PendingCharacters=8192
             KeyboardMilliseconds=50; SettingsMilliseconds=500; ReadWaitMilliseconds=25
@@ -35,6 +36,32 @@ using System;
 using System.Runtime.InteropServices;
 namespace IperfTools {
     public static class UnicodeOutput {
+        [StructLayout(LayoutKind.Explicit,CharSet=CharSet.Unicode,Size=20)] struct InputRecord {
+            [FieldOffset(0)] public short type;
+            [FieldOffset(4)] public int down;
+            [FieldOffset(8)] public ushort repeat;
+            [FieldOffset(10)] public ushort vk;
+            [FieldOffset(14)] public char character;
+        }
+        public sealed class InputKey { public char Character; public int VirtualKeyCode; }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool ReadConsoleInputW(IntPtr input,out InputRecord record,uint length,out uint read);
+        static IntPtr inputHandle=IntPtr.Zero;
+        static InputKey repeatedKey; static int repeats;
+        public static InputKey ReadKey() {
+            if(repeats>0){repeats--;return repeatedKey;}
+            if(inputHandle==IntPtr.Zero){
+                inputHandle=CreateFileW("CONIN$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);
+                if(inputHandle==new IntPtr(-1)){inputHandle=IntPtr.Zero;throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());}
+            }
+            while(true){
+                InputRecord record;uint read;
+                if(!ReadConsoleInputW(inputHandle,out record,1,out read))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                if(read==0 || record.type!=1 || record.down==0)continue;
+                if(record.character==0 && record.vk!=8 && record.vk!=13 && record.vk!=27)continue;
+                repeatedKey=new InputKey{Character=record.character,VirtualKeyCode=record.vk};
+                repeats=Math.Max(0,(int)record.repeat-1);return repeatedKey;
+            }
+        }
         [StructLayout(LayoutKind.Sequential)] struct JobBasic { public long a,b; public uint flags; public UIntPtr min,max; public uint active; public UIntPtr affinity; public uint priority,scheduling; }
         [StructLayout(LayoutKind.Sequential)] struct JobIo { public ulong a,b,c,d,e,f; }
         [StructLayout(LayoutKind.Sequential)] struct JobLimits { public JobBasic basic; public JobIo io; public UIntPtr a,b,c,d; }
@@ -146,27 +173,33 @@ function Write-UiPanel([string]$title,[object[]]$rows) {
 
 function Write-MenuFooter {
     $width=Get-PanelWidth
-    $left=(Get-Text 'OptionsSectionItem').Trim()
+    $profiles=(Get-Text 'ProfilesSectionItem').Trim()
+    $options=(Get-Text 'OptionsSectionItem').Trim()
+    $left=$profiles+'   '+$options
     $right=(Get-Text 'ExitHint').Trim()
     $leftWidth=[int][Math]::Floor(($width-4)/2)
     $rightWidth=$width-4-$leftWidth
     if($width -lt (Get-ToolLimits).FooterMinWidth -or $left.Length -gt $leftWidth-2 -or $right.Length -gt $rightWidth-2){
-        Write-UiPanel (Get-Text 'MenuSectionTitle') @($left)
+        Write-UiPanel (Get-Text 'MenuSectionTitle') @($profiles,$options)
         Write-UiText ''
         Write-UiPanel (Get-Text 'ControlsTitle') @([pscustomobject]@{Text=$right;Role='muted'})
         return
     }
-    $script:MenuChoices += 7
+    $script:MenuChoices += 7,8
     $leftTitle=' '+(Get-Text 'MenuSectionTitle')+' '
     $rightTitle=' '+(Get-Text 'ControlsTitle')+' '
     $leftTop='╭─'+$leftTitle+('─'*($leftWidth-1-$leftTitle.Length))+'╮'
     $rightTop='╭─'+$rightTitle+('─'*($rightWidth-1-$rightTitle.Length))+'╮'
     Write-UiText ('  '+$leftTop+'  '+$rightTop) -Role accent
     Write-UiText '  │ ' -NoNewline -Role accent
-    if($left -match '^(\d+\.)(.*)$'){
-        Write-UiText $Matches[1] -NoNewline -Role accent
-        Write-UiText $Matches[2].PadRight($leftWidth-4) -NoNewline
-    }else{Write-UiText $left.PadRight($leftWidth-2) -NoNewline}
+    foreach($item in @($profiles,$options)){
+        if($item -eq $options){Write-UiText '   ' -NoNewline}
+        if($item -match '^(\d+\.)(.*)$'){
+            Write-UiText $Matches[1] -NoNewline -Role accent
+            Write-UiText $Matches[2] -NoNewline
+        }else{Write-UiText $item -NoNewline}
+    }
+    Write-UiText (' '*($leftWidth-2-$left.Length)) -NoNewline
     Write-UiText ' │  │ ' -NoNewline -Role accent
     Write-UiText $right.PadRight($rightWidth-2) -NoNewline -Role muted
     Write-UiText ' │' -Role accent
@@ -229,7 +262,7 @@ function Initialize-Messages {
         EditOptionsPrompt = @{ ru = '  ▸ Параметры: Enter — оставить, - — очистить, ? — список, Esc — назад'; en = '  ▸ Options: Enter: keep, -: clear, ?: list, Esc: back' }
         ManualOptionsPrompt = @{ ru = '  ▸ Параметры вручную: ? — список, Enter — пропустить, Esc — назад'; en = '  ▸ Manual options: ?: list, Enter: skip, Esc: back' }
         ManualOptionsError = @{ ru = '  [ОШИБКА] {0}'; en = '  [ERROR] {0}' }
-        ClientNavigationHint = @{ ru = '  Esc — предыдущее поле; из адреса — главное меню.'; en = '  Esc: previous field; from the address field: main menu.' }
+        ClientNavigationHint = @{ ru = '  Esc — предыдущее поле; из адреса — назад.'; en = '  Esc: previous field; from the address field: go back.' }
         ServerAddressPrompt = @{ ru = '  ▸ Адрес сервера{0}'; en = '  ▸ Server address{0}' }
         ServerPortPrompt = @{ ru = '  ▸ Порт сервера (Enter — {0})'; en = '  ▸ Server port (Enter: {0})' }
         ClientFormError = @{ ru = '  [ОШИБКА] {0}'; en = '  [ERROR] {0}' }
@@ -364,7 +397,54 @@ function Initialize-Messages {
         ServerMenuTitle = @{ru='СЕРВЕР'; en='SERVER'}
         ClientSectionItem = @{ru='1. Клиент'; en='1. Client'}
         ServerSectionItem = @{ru='2. Сервер'; en='2. Server'}
-        OptionsSectionItem = @{ru='7. Опции'; en='7. Options'}
+        ProfilesSectionItem = @{ru='7. Профили'; en='7. Profiles'}
+        ProfilesTitle = @{ru='ПРОФИЛИ'; en='PROFILES'}
+        NoProfiles = @{ru='Профилей пока нет. Сохраните параметры последнего запуска.'; en='No profiles yet. Save settings from your last run.'}
+        ProfileNameError = @{ru='Введите имя от 1 до {0} символов без управляющих знаков.'; en='Enter a name of 1 to {0} characters without control characters.'}
+        ProfilesFormatError = @{ru='Неверный формат profiles.json.'; en='Invalid profiles.json format.'}
+        ProfilesDamagedNotice = @{ru='Пропущено повреждённых профилей: {0}. Исправные доступны для запуска. Изменения заблокированы; исходный profiles.json сохранён.'; en='Skipped damaged profiles: {0}. Valid profiles can be run. Changes are blocked; the original profiles.json is preserved.'}
+        PreviousProfileTitle = @{ru='ПРЕЖНИЕ ПАРАМЕТРЫ'; en='PREVIOUS SETTINGS'}
+        ReplacementProfileTitle = @{ru='НОВЫЕ ПАРАМЕТРЫ'; en='NEW SETTINGS'}
+        ProfilesReadError = @{ru='Не удалось прочитать profiles.json. {0}'; en='Could not read profiles.json. {0}'}
+        ProfilesLockError = @{ru='Профили заняты другим окном. Повторите действие.'; en='Profiles are busy in another window. Try again.'}
+        ProfilesLimitError = @{ru='Достигнут предел количества или размера профилей.'; en='The profile count or storage size limit has been reached.'}
+        ProfileChangedError = @{ru='Профиль изменён в другом окне. Откройте его заново.'; en='The profile changed in another window. Open it again.'}
+        ProfileExistsError = @{ru='Профиль с таким именем уже существует.'; en='A profile with this name already exists.'}
+        ProfileClientDetails = @{ru='{0} · {1}'; en='{0} · {1}'}
+        ProfileServerDetails = @{ru='Порт {0} · {1}'; en='Port {0} · {1}'}
+        ProfileNamePrompt = @{ru='  ▸ Имя профиля (Esc — назад)'; en='  ▸ Profile name (Esc: back)'}
+        EditProfileNamePrompt = @{ru='  ▸ Имя профиля (Enter: {0}, Esc — назад)'; en='  ▸ Profile name (Enter: {0}, Esc: back)'}
+        ConfirmProfileAction = @{ru='1. Подтвердить'; en='1. Confirm'}
+        CancelProfileAction = @{ru='2. Отмена'; en='2. Cancel'}
+        SaveProfileTitle = @{ru='СОХРАНИТЬ ПРОФИЛЬ'; en='SAVE PROFILE'}
+        ProfileSettingsTitle = @{ru='ПАРАМЕТРЫ ПРОФИЛЯ'; en='PROFILE SETTINGS'}
+        SaveProfileItem = @{ru='1. Сохранить текущие параметры'; en='1. Save current settings'}
+        SaveProfileNamePrompt = @{ru='  ▸ Имя профиля (Enter — сохранить, Esc — отмена)'; en='  ▸ Profile name (Enter: save, Esc: cancel)'}
+        ProfileSaveControls = @{ru='[Enter] Сохранить   [Esc] Отмена'; en='[Enter] Save   [Esc] Cancel'}
+        EditBeforeSavingProfileItem = @{ru='2. Изменить параметры'; en='2. Edit settings'}
+        SaveClientProfileItem = @{ru='1. Последний клиент'; en='1. Last client'}
+        SaveServerProfileItem = @{ru='2. Последний сервер'; en='2. Last server'}
+        ReplaceProfileQuestion = @{ru='Заменить профиль «{0}» последними параметрами?'; en='Replace profile "{0}" with the last settings?'}
+        SaveProfileQuestion = @{ru='Сохранить изменения профиля «{0}»?'; en='Save changes to profile "{0}"?'}
+        DeleteProfileQuestion = @{ru='Удалить профиль «{0}»?'; en='Delete profile "{0}"?'}
+        ProfileSaved = @{ru='Профиль «{0}» сохранён.'; en='Profile "{0}" saved.'}
+        ChooseProfileTitle = @{ru='ВЫБРАТЬ ПРОФИЛЬ'; en='CHOOSE PROFILE'}
+        SaveLastProfileItem = @{ru='7. Сохранить последние параметры'; en='7. Save last settings'}
+        ManageProfilesItem = @{ru='8. Управление профилями'; en='8. Manage profiles'}
+        ProfileLaunchHint = @{ru='[Номер] Запустить профиль'; en='[Number] Run profile'}
+        ProfilePageHint = @{ru='[← / →] Страница {0} из {1}'; en='[← / →] Page {0} of {1}'}
+        ProfileActionError = @{ru='Не удалось выполнить действие. {0}'; en='Could not complete the action. {0}'}
+        ManageProfilesTitle = @{ru='УПРАВЛЕНИЕ ПРОФИЛЯМИ'; en='MANAGE PROFILES'}
+        EditProfileItem = @{ru='1. Изменить параметры'; en='1. Edit settings'}
+        RenameProfileItem = @{ru='2. Переименовать'; en='2. Rename'}
+        DeleteProfileItem = @{ru='3. Удалить'; en='3. Delete'}
+        EditProfileTitle = @{ru='ПРОФИЛЬ: {0}'; en='PROFILE: {0}'}
+        RenameProfileTitle = @{ru='ПЕРЕИМЕНОВАТЬ ПРОФИЛЬ'; en='RENAME PROFILE'}
+        ProfileRenamed = @{ru='Профиль переименован: {0}.'; en='Profile renamed: {0}.'}
+        ProfileDeleted = @{ru='Профиль «{0}» удалён.'; en='Profile "{0}" deleted.'}
+        SaveAsProfileHint = @{ru='  [P] Сохранить как профиль'; en='  [P] Save as profile'}
+        FinishTestPrompt = @{ru='  [Enter / Esc] Закрыть тест'; en='  [Enter / Esc] Close test'}
+        OptionsSectionItem = @{ru='8. Опции'; en='8. Options'}
         NewClientAction = @{ru='1. Новый тест'; en='1. New test'}
         RepeatClientAction = @{ru='2. Повторить последний тест'; en='2. Repeat last test'}
         EditClientAction = @{ru='3. Изменить последний тест'; en='3. Edit last test'}
@@ -376,7 +456,7 @@ function Initialize-Messages {
         LastServerDetails = @{ru='Последний порт: {0}'; en='Last port: {0}'}
         LastRoleOptions = @{ru='Параметры: {0}'; en='Options: {0}'}
         LastSettingsTitle = @{ru='ПОСЛЕДНИЙ ЗАПУСК'; en='LAST RUN'}
-        ServerNavigationHint = @{ru='  Esc — предыдущее поле; из порта — главное меню.'; en='  Esc: previous field; from the port field: main menu.'}
+        ServerNavigationHint = @{ru='  Esc — предыдущее поле; из порта — назад.'; en='  Esc: previous field; from the port field: go back.'}
         ServerSettingsFormatError = @{ru='Неверный формат server.json.'; en='Invalid server.json format.'}
         ServerSettingsReadError = @{ru='Не удалось прочитать server.json. {0}'; en='Could not read server.json. {0}'}
         ServerSettingsSaveError = @{ru='Не удалось сохранить server.json. {0}'; en='Could not save server.json. {0}'}
@@ -441,7 +521,7 @@ function Set-UiTheme([ValidateSet('classic','dark','light')][string]$theme) {
 }
 function Read-UiPreferences {
     $path = Join-Path $root 'preferences.json'
-    $result = [pscustomobject]@{language=$null; theme='classic';clientWindow=$true;serverWindow=$true}
+    $result = [pscustomobject]@{language=$null; theme='dark';clientWindow=$true;serverWindow=$true}
     if (![IO.File]::Exists($path)) { return $result }
     if ((Get-Item -LiteralPath $path).Length -gt (Get-ToolLimits).PreferencesBytes) { throw [IO.InvalidDataException]::new((Get-Text 'PrefsFormatError')) }
     $json = [IO.File]::ReadAllText($path).Trim()
@@ -481,7 +561,7 @@ function Save-UiPreference([ValidateSet('language','theme','clientWindow','serve
         catch [IO.InvalidDataException] {
             $recover = $true
             $language = if ($script:UiLanguage -cin 'ru','en') { $script:UiLanguage } else { $null }
-            $theme = if ($script:UiTheme -cin 'classic','dark','light') { $script:UiTheme } else { 'classic' }
+            $theme = if ($script:UiTheme -cin 'classic','dark','light') { $script:UiTheme } else { 'dark' }
             $saved = [pscustomobject]@{language=$language;theme=$theme;clientWindow=($script:ClientSeparateWindow -ne $false);serverWindow=($script:ServerSeparateWindow -ne $false)}
         }
         $saved.$name = $value
@@ -620,7 +700,7 @@ function Initialize-Interface {
     Initialize-Messages
     Set-UiLanguage 'ru'
     try { $saved = Read-UiPreferences }
-    catch { Write-Warning (Get-Text 'PrefsReadError' @($_.Exception.Message)); $saved = [pscustomobject]@{language=$null;theme='classic';clientWindow=$true;serverWindow=$true} }
+    catch { Write-Warning (Get-Text 'PrefsReadError' @($_.Exception.Message)); $saved = [pscustomobject]@{language=$null;theme='dark';clientWindow=$true;serverWindow=$true} }
     $script:ClientSeparateWindow=$saved.clientWindow
     $script:ServerSeparateWindow=$saved.serverWindow
     if ($env:IPERF_MODE -in '--server','--client') {
@@ -745,7 +825,7 @@ function Get-ServerSettingsStamp {
     }catch{return 'unavailable'}
 }
 
-function Read-MenuChoice([switch]$MainMenu,[string]$DefaultChoice='', [string]$ServerSettingsStamp='', $keyboard=$Host.UI.RawUI) {
+function Read-MenuChoice([switch]$MainMenu,[string]$DefaultChoice='', [string]$ServerSettingsStamp='', [switch]$Paged, $keyboard=$Host.UI.RawUI) {
     $limits=Get-ToolLimits
     $settingsTimer=[Diagnostics.Stopwatch]::StartNew()
     $checkSettings=$true
@@ -762,6 +842,8 @@ function Read-MenuChoice([switch]$MainMenu,[string]$DefaultChoice='', [string]$S
         if($key.KeyDown -eq $false){continue}
         if($key.VirtualKeyCode -eq 27 -or [int]$key.Character -eq 27 -or
             ($MainMenu -and ($key.VirtualKeyCode -eq 81 -or [string]$key.Character -match '^[qй]$'))){return $null}
+        if($Paged -and $key.VirtualKeyCode -eq 37){return 'previous'}
+        if($Paged -and $key.VirtualKeyCode -eq 39){return 'next'}
         if($key.VirtualKeyCode -eq 13 -and $DefaultChoice){return $DefaultChoice}
         $value=[string]$key.Character
         if($MainMenu -and $value -match '^[2356]$'){return $value}
@@ -770,11 +852,20 @@ function Read-MenuChoice([switch]$MainMenu,[string]$DefaultChoice='', [string]$S
 }
 
 # Esc returns $null; Enter confirms even an empty string.
+function Read-TextKey {
+    Initialize-ConsoleOutput
+    if($script:UiNative){
+        try{return [IperfTools.UnicodeOutput]::ReadKey()}catch{
+            # Fall back to the host input if native console reading is unavailable.
+        }
+    }
+    return $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+}
 function Read-OptionLine([string]$prompt, [switch]$MainMenu) {
     Write-UiText "${prompt}: " -NoNewline
     $text = ''
     while ($true) {
-        $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+        $key = Read-TextKey
         $code = [int]$key.Character
         if ($MainMenu -and ($key.VirtualKeyCode -eq 81 -or [string]$key.Character -match '^[qй]$')) {
             Write-UiText ''
@@ -1251,14 +1342,35 @@ function Add-ResultLine([Text.StringBuilder]$buffer, [string]$line, [int]$limit 
     }
     return $truncated
 }
-function Request-ResultSave([System.Text.StringBuilder]$buffer, [string]$role, [switch]$Interrupted, [switch]$Truncated, $keyboard = $Host.UI.RawUI) {
+function Request-ResultSave([System.Text.StringBuilder]$buffer, [string]$role, [switch]$Interrupted, [switch]$Truncated, $keyboard = $Host.UI.RawUI, $ProfileConfig, [switch]$NoResult, [int]$ExitCode=0, [switch]$Cancelled) {
     Write-UiText ''
-    Write-UiText (Get-Text 'SaveResultPrompt')
+    Write-UiText (Get-Text $(if($NoResult){'FinishTestPrompt'}else{'SaveResultPrompt'}))
+    if($ProfileConfig){Write-UiText (Get-Text 'SaveAsProfileHint')}
     while ($true) {
         $key = $keyboard.ReadKey('NoEcho,IncludeKeyDown')
         if ($key.VirtualKeyCode -in 13,27 -or [int]$key.Character -in 13,27) {
             return
         }
+        if($ProfileConfig -and ($key.VirtualKeyCode -eq 80 -or [string]$key.Character -match '^[pз]$')){
+            $notice=''
+            try{$notice=Save-ConfigurationProfile $role $ProfileConfig -Edit}
+            catch{$notice=Get-Text 'ProfileActionError' @($_.Exception.Message)}
+            Show-Header ('IPERF3 '+$role.ToUpperInvariant())
+            if($buffer.Length){Write-UiText ([regex]::Replace($buffer.ToString(),'(?m)^','  '))}
+            if(!$Cancelled){Write-UiText (Get-Text 'IperfExitCode' @($ExitCode))}
+            if(!$NoResult){
+                try{Show-TestSummary $buffer $Interrupted $ExitCode $Truncated $role}
+                catch{Write-UiText (Get-Text 'SummaryFailed' @($_.Exception.GetBaseException().Message)) -Role muted}
+            }
+            if($Interrupted){Write-UiText (Get-Text 'InterruptedNotice')}
+            if($Truncated){Write-UiText (Get-Text 'TruncatedNotice')}
+            if($notice){Write-UiText ('  '+$notice) -Role muted}
+            Write-UiText ''
+            Write-UiText (Get-Text $(if($NoResult){'FinishTestPrompt'}else{'SaveResultPrompt'}))
+            Write-UiText (Get-Text 'SaveAsProfileHint')
+            continue
+        }
+        if($NoResult){continue}
         if ($key.VirtualKeyCode -ne 83 -and [string]$key.Character -notmatch '^[sы]$') { continue }
         try {
             [void][IO.Directory]::CreateDirectory($logs)
@@ -1531,10 +1643,14 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
         if ($explicitLog) { Write-UiText (Get-Text 'IncompleteExplicitLog') }
     }
     if ($bufferTruncated) { Write-UiText (Get-Text 'TruncatedNotice') }
+    $profileConfig=if($RunState){if($role -eq 'server'){$RunState.ServerConfig}else{$RunState.ClientConfig}}else{$null}
     if ($explicitLog -or !$hasMeasurement) {
-        if (!$cancelled -and !($RunState -and $RunState.BindConflict)) { Wait-ForKey }
+        if (!$cancelled -and !($RunState -and $RunState.BindConflict)) {
+            if($profileConfig){Request-ResultSave $buffer $role -NoResult -ProfileConfig $profileConfig -ExitCode $code -keyboard $keyboard -Cancelled:$cancelled}
+            else{Wait-ForKey}
+        }
     } else {
-        Request-ResultSave $buffer $role -Interrupted:$interruptedMeasurement -Truncated:$bufferTruncated -keyboard $keyboard
+        Request-ResultSave $buffer $role -Interrupted:$interruptedMeasurement -Truncated:$bufferTruncated -keyboard $keyboard -ProfileConfig $profileConfig -ExitCode $code -Cancelled:$cancelled
     }
     if ($cancelled) { return 130 }
     return $code
@@ -1683,7 +1799,7 @@ function Invoke-ClientSession($client) {
     if($client.options){Write-UiText (Get-Text 'ClientArgumentsLabel' @($client.options))}
     Write-UiText (Get-TestModeLine $client.server $testOptions) -Role accent
     Write-UiText ''
-    return Invoke-Test (@('-c',$client.server,'-p',"$port")+$testOptions)
+    return Invoke-Test (@('-c',$client.server,'-p',"$port")+$testOptions) -RunState @{ClientConfig=[ordered]@{server=$client.server;port=$port;options=[string]$client.options}}
 }
 
 function Invoke-ServerSession([int]$port,[string]$optionsLine) {
@@ -1717,10 +1833,8 @@ function Invoke-ServerSession([int]$port,[string]$optionsLine) {
 }
 
 function Invoke-RoleAction([ValidateSet('client','server')][string]$role,[ValidateSet('new','repeat','edit')][string]$action) {
-    if($role -eq 'client' -and $script:ClientWindow){
-        if(!$script:ClientWindow.HasExited){Write-UiText (Get-Text 'ClientWindowOpen') -Role muted;Wait-ForKey;return}
-        $script:ClientWindow.Dispose()
-        $script:ClientWindow=$null
+    if($role -eq 'client' -and (Test-ClientWindowOpen)){
+        Write-UiText (Get-Text 'ClientWindowOpen') -Role muted;Wait-ForKey;return
     }
     $last=if($role -eq 'client'){Read-ClientSettings}else{Read-ServerSettings}
     if($action -ne 'new' -and !$last){
@@ -1735,20 +1849,342 @@ function Invoke-RoleAction([ValidateSet('client','server')][string]$role,[Valida
         if($null -eq $candidate){return}
         $last=$candidate
     }
+    Start-RoleSession $role $last
+}
+
+function Get-ProfileName([string]$name) {
+    $name=$name.Trim()
+    if(!$name -or $name.Length -gt (Get-ToolLimits).ProfileNameCharacters -or $name -match '[\x00-\x1f\x7f-\x9f]'){
+        throw (Get-Text 'ProfileNameError' @((Get-ToolLimits).ProfileNameCharacters))
+    }
+    return $name
+}
+
+function ConvertTo-ProfileConfig([string]$role,$config) {
+    if($role -cnotin 'client','server' -or $null -eq $config -or $config -is [array] -or
+        [string]::IsNullOrWhiteSpace([string]$config.port) -or
+        ($null -ne $config.options -and $config.options -isnot [string])){throw (Get-Text 'ProfilesFormatError')}
+    $port=Get-Port ([string]$config.port)
+    $line=[string]$config.options
+    if($line.Length -gt (Get-ToolLimits).ProfileOptionsCharacters){throw (Get-Text 'ProfilesFormatError')}
+    $null=Get-NetworkOptions @(Get-Options $line)
+    if($role -eq 'client'){
+        if($config.server -isnot [string]){throw (Get-Text 'ProfilesFormatError')}
+        Test-Address $config.server
+        return [pscustomobject][ordered]@{server=$config.server;port=$port;options=$line}
+    }
+    return [pscustomobject][ordered]@{port=$port;options=$line}
+}
+
+function ConvertTo-SavedProfile($profile) {
+    if($null -eq $profile -or $profile -is [array] -or $profile.id -isnot [string] -or
+        $profile.id -cnotmatch '^[a-f0-9]{32}$' -or $profile.name -isnot [string]){throw (Get-Text 'ProfilesFormatError')}
+    $name=Get-ProfileName $profile.name
+    $config=ConvertTo-ProfileConfig $profile.role $profile.config
+    return [pscustomobject][ordered]@{id=$profile.id;name=$name;role=[string]$profile.role;config=$config}
+}
+
+function Read-Profiles([switch]$Strict) {
+    $path=Join-Path $root 'profiles.json'
+    if(![IO.File]::Exists($path)){return [pscustomobject]@{version=1;items=@()}}
+    if((Get-Item -LiteralPath $path).Length -gt (Get-ToolLimits).ProfilesBytes){throw (Get-Text 'ProfilesFormatError')}
+    try{
+        $text=[IO.File]::ReadAllText($path).Trim()
+        if(!$text.StartsWith('{')){throw (Get-Text 'ProfilesFormatError')}
+        $saved=$text|ConvertFrom-Json
+        if($saved.version -isnot [int] -or $saved.version -ne 1 -or $saved.items -isnot [array] -or
+            $saved.items.Count -gt (Get-ToolLimits).ProfilesCount){throw (Get-Text 'ProfilesFormatError')}
+        $items=[Collections.Generic.List[object]]::new();$ids=@{};$names=@{};$damaged=0
+        foreach($item in $saved.items){
+            try{
+            $profile=ConvertTo-SavedProfile $item
+            $nameKey=$profile.role+':'+$profile.name
+            if($ids.ContainsKey($profile.id) -or $names.ContainsKey($nameKey)){throw (Get-Text 'ProfilesFormatError')}
+            $ids[$profile.id]=$true;$names[$nameKey]=$true;$items.Add($profile)
+            }catch{$damaged++}
+        }
+        if($Strict -and $damaged){throw (Get-Text 'ProfilesDamagedNotice' @($damaged))}
+        $document=[pscustomobject]@{version=1;items=@($items.ToArray())}
+        if(!$Strict){$document|Add-Member NoteProperty DamagedCount $damaged}
+        return $document
+    }catch{throw (Get-Text 'ProfilesReadError' @($_.Exception.Message))}
+}
+
+function Get-ProfileSignature($profile) {
+    return ((ConvertTo-SavedProfile $profile)|ConvertTo-Json -Depth 4 -Compress)
+}
+
+function Invoke-ProfileUpdate([scriptblock]$update) {
+    $mutex=[Threading.Mutex]::new($false,'Local\iperf-tools-profiles')
+    $owned=$false;$tmp=$null
+    try{
+        try{$owned=$mutex.WaitOne((Get-ToolLimits).PreferenceLockMilliseconds)}catch [Threading.AbandonedMutexException]{$owned=$true}
+        if(!$owned){throw (Get-Text 'ProfilesLockError')}
+        $document=Read-Profiles -Strict
+        $null=& $update $document
+        $json=$document|ConvertTo-Json -Depth 5
+        if([Text.Encoding]::UTF8.GetByteCount($json) -gt (Get-ToolLimits).ProfilesBytes){throw (Get-Text 'ProfilesLimitError')}
+        [void][IO.Directory]::CreateDirectory($root)
+        $path=Join-Path $root 'profiles.json';$tmp=Join-Path $root ([guid]::NewGuid().ToString('N')+'.tmp')
+        [IO.File]::WriteAllText($tmp,$json)
+        if([IO.File]::Exists($path)){[IO.File]::Replace($tmp,$path,[Management.Automation.Language.NullString]::Value)}
+        else{[IO.File]::Move($tmp,$path)}
+    }finally{
+        try{if($tmp -and [IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
+        finally{if($owned){$mutex.ReleaseMutex()};$mutex.Dispose()}
+    }
+}
+
+function Set-SavedProfile($profile,$expected=$null) {
+    $candidate=ConvertTo-SavedProfile $profile
+    Invoke-ProfileUpdate {
+        param($document)
+        $existing=@($document.items|Where-Object id -eq $candidate.id)
+        if($expected){
+            if($candidate.role -cne $expected.role){throw (Get-Text 'ProfilesFormatError')}
+            if($expected.id -ne $candidate.id -or $existing.Count -ne 1 -or
+                (Get-ProfileSignature $existing[0]) -cne (Get-ProfileSignature $expected)){throw (Get-Text 'ProfileChangedError')}
+        }elseif($existing.Count){throw (Get-Text 'ProfileChangedError')}
+        if(@($document.items|Where-Object {$_.id -ne $candidate.id -and $_.role -eq $candidate.role -and $_.name -eq $candidate.name}).Count){throw (Get-Text 'ProfileExistsError')}
+        if(!$existing.Count -and $document.items.Count -ge (Get-ToolLimits).ProfilesCount){throw (Get-Text 'ProfilesLimitError')}
+        $document.items=@($document.items|Where-Object id -ne $candidate.id)+@($candidate)
+    }
+}
+
+function Remove-SavedProfile($expected) {
+    $expected=ConvertTo-SavedProfile $expected
+    Invoke-ProfileUpdate {
+        param($document)
+        $existing=@($document.items|Where-Object id -eq $expected.id)
+        if($existing.Count -ne 1 -or (Get-ProfileSignature $existing[0]) -cne (Get-ProfileSignature $expected)){throw (Get-Text 'ProfileChangedError')}
+        $document.items=@($document.items|Where-Object id -ne $expected.id)
+    }
+}
+
+function Get-ProfilePage([object[]]$items,[int]$page=0) {
+    $sorted=@($items|Sort-Object @{Expression={if($_.role -eq 'client'){0}else{1}}},name)
+    $size=(Get-ToolLimits).ProfilesPageItems
+    $pages=[Math]::Max(1,[int][Math]::Ceiling($sorted.Count/[double]$size))
+    $page=[Math]::Max(0,[Math]::Min($page,$pages-1))
+    return [pscustomobject]@{Index=$page;Pages=$pages;Items=@($sorted|Select-Object -Skip ($page*$size) -First $size)}
+}
+
+function Get-ProfileDetails($profile) {
+    $options=if($profile.config.options){$profile.config.options}else{Get-Text 'DefaultValue'}
+    if($profile.role -eq 'client'){return Get-Text 'ProfileClientDetails' @((Format-Endpoint $profile.config.server $profile.config.port),$options)}
+    return Get-Text 'ProfileServerDetails' @($profile.config.port,$options)
+}
+
+function Write-ProfilePage($view) {
+    if(!$view.Items.Count){Write-UiPanel (Get-Text 'ProfilesTitle') @([pscustomobject]@{Text=(Get-Text 'NoProfiles');Role='muted'});return}
+    $number=0
+    foreach($role in @('client','server')){
+        $rows=[Collections.Generic.List[object]]::new()
+        foreach($profile in $view.Items){
+            if($profile.role -ne $role){continue}
+            $number++
+            $rows.Add([pscustomobject]@{Text=('{0}. {1}' -f $number,$profile.name);Clip=$true})
+            $rows.Add([pscustomobject]@{Text=(Get-ProfileDetails $profile);Role='muted';Clip=$true})
+        }
+        if($rows.Count){
+            if($number -gt $rows.Count/2){Write-UiText ''}
+            $title=if($role -eq 'client'){'ClientMenuTitle'}else{'ServerMenuTitle'}
+            Write-UiPanel (Get-Text $title) $rows.ToArray()
+        }
+    }
+}
+
+function Read-ProfileName([string]$current='', [switch]$Saving) {
+    while($true){
+        $prompt=if($current){Get-Text 'EditProfileNamePrompt' @($current)}elseif($Saving){Get-Text 'SaveProfileNamePrompt'}else{Get-Text 'ProfileNamePrompt'}
+        $value=Read-OptionLine $prompt
+        if($null -eq $value){return $null}
+        if($current -and [string]::IsNullOrWhiteSpace($value)){return $current}
+        try{return Get-ProfileName $value}catch{Write-UiText $_.Exception.Message -Role muted}
+    }
+}
+
+function Confirm-ProfileAction([string]$questionKey,$profile,$replacement=$null) {
+    Show-Header (Get-Text 'ProfilesTitle')
+    if($replacement){
+        Write-UiPanel (Get-Text 'PreviousProfileTitle') @($profile.name,(Get-ProfileDetails $profile))
+        Write-UiText ''
+        Write-UiPanel (Get-Text 'ReplacementProfileTitle') @($replacement.name,(Get-ProfileDetails $replacement))
+    }else{Write-UiPanel $profile.name @([pscustomobject]@{Text=(Get-ProfileDetails $profile);Role='muted';Clip=$true})}
+    Write-UiText ''
+    Write-UiText (Get-Text $questionKey @($profile.name))
+    Write-UiText ''
+    Write-UiPanel (Get-Text 'MenuSectionTitle') @((Get-Text 'ConfirmProfileAction'),(Get-Text 'CancelProfileAction'))
+    Show-BackHint
+    return ((Read-MenuChoice) -eq '1')
+}
+
+function Save-LastProfile {
+    $notice=''
+    while($true){
+        Show-Header (Get-Text 'SaveProfileTitle')
+        Write-UiPanel (Get-Text 'MenuSectionTitle') @((Get-Text 'SaveClientProfileItem'),(Get-Text 'SaveServerProfileItem'))
+        if($notice){Write-UiText '';Write-UiText ('  '+$notice) -Role muted}
+        Show-BackHint
+        $choice=Read-MenuChoice
+        if($null -eq $choice){return $null}
+        $role=if($choice -eq '1'){'client'}else{'server'}
+        $config=if($role -eq 'client'){Read-ClientSettings}else{Read-ServerSettings}
+        if(!$config){$notice=Get-Text $(if($role -eq 'client'){'NoClientHistory'}else{'NoServerHistory'});continue}
+        $notice=Save-ConfigurationProfile $role $config -Edit
+        if($notice){return $notice}
+    }
+}
+
+function Save-ConfigurationProfile([ValidateSet('client','server')][string]$role,$config,[switch]$Edit) {
+    $store=Read-Profiles
+    if($store.DamagedCount){throw (Get-Text 'ProfilesDamagedNotice' @($store.DamagedCount))}
+    $config=ConvertTo-ProfileConfig $role $config
+    $candidate=[pscustomobject]@{id=[guid]::NewGuid().ToString('N');name='';role=$role;config=$config}
+    $roleTitle=Get-Text $(if($role -eq 'client'){'ClientMenuTitle'}else{'ServerMenuTitle'})
+    if($Edit){
+        while($true){
+            Show-Header (Get-Text 'SaveProfileTitle')
+            Write-UiPanel $roleTitle @([pscustomobject]@{Text=(Get-ProfileDetails $candidate);Role='muted';Clip=$true})
+            Write-UiText ''
+            Write-UiPanel (Get-Text 'MenuSectionTitle') @((Get-Text 'SaveProfileItem'),(Get-Text 'EditBeforeSavingProfileItem'))
+            Write-UiText ''
+            Write-UiPanel (Get-Text 'ControlsTitle') @([pscustomobject]@{Text=(Get-Text 'ProfileSaveControls');Role='muted'})
+            $choice=Read-MenuChoice -DefaultChoice '1'
+            if($null -eq $choice){return $null}
+            if($choice -eq '1'){break}
+            if($choice -eq '2'){
+                Show-Header (Get-Text 'ProfileSettingsTitle')
+                $edited=if($role -eq 'client'){Read-ClientForm $candidate.config}else{Read-ServerForm $candidate.config}
+                if($null -ne $edited){$candidate.config=ConvertTo-ProfileConfig $role $edited}
+            }
+        }
+    }
+    Show-Header (Get-Text 'SaveProfileTitle')
+    Write-UiPanel $roleTitle @([pscustomobject]@{Text=(Get-ProfileDetails $candidate);Role='muted';Clip=$true})
+    Write-UiText ''
+    $name=Read-ProfileName -Saving
+    if($null -eq $name){return $null}
+    $candidate.name=$name
+    $document=Read-Profiles
+    $existing=@($document.items|Where-Object {$_.role -eq $role -and $_.name -eq $name})
+    $expected=$null
+    if($existing.Count){
+        if(!(Confirm-ProfileAction 'ReplaceProfileQuestion' $existing[0] $candidate)){return $null}
+        $candidate.id=$existing[0].id;$expected=$existing[0]
+    }
+    Set-SavedProfile $candidate $expected
+    return Get-Text 'ProfileSaved' @($name)
+}
+
+function Read-ProfileSelection([switch]$Actions,[string]$Notice='') {
+    $page=0
+    while($true){
+        $document=Read-Profiles
+        $view=Get-ProfilePage $document.items $page;$page=$view.Index
+        $title=if($Actions){'ProfilesTitle'}else{'ChooseProfileTitle'}
+        Show-Header (Get-Text $title)
+        Write-ProfilePage $view
+        if($document.DamagedCount){Write-UiText '';Write-UiText (Get-Text 'ProfilesDamagedNotice' @($document.DamagedCount)) -Role muted}
+        if($Actions){
+            Write-UiText ''
+            $actionRole=if($document.DamagedCount){'muted'}else{'normal'}
+            $canSaveLast=[bool]((Read-ClientSettings) -or (Read-ServerSettings))
+            $saveRole=if($canSaveLast){$actionRole}else{'muted'}
+            Write-UiPanel (Get-Text 'MenuSectionTitle') @([pscustomobject]@{Text=(Get-Text 'SaveLastProfileItem');Role=$saveRole},[pscustomobject]@{Text=(Get-Text 'ManageProfilesItem');Role=$actionRole})
+        }
+        if($Notice){Write-UiText '';Write-UiText ('  '+$Notice) -Role muted}
+        Write-UiText ''
+        $controls=@()
+        if($Actions -and $view.Items.Count){$controls+=Get-Text 'ProfileLaunchHint'}
+        if($view.Pages -gt 1){$controls+=Get-Text 'ProfilePageHint' @(($page+1),$view.Pages)}
+        $controls+=Get-Text 'BackHint'
+        Write-UiPanel (Get-Text 'ControlsTitle') @($controls|ForEach-Object{[pscustomobject]@{Text=$_;Role='muted'}})
+        $choice=Read-MenuChoice -Paged:($view.Pages -gt 1)
+        $Notice=''
+        if($null -eq $choice){return $null}
+        if($choice -eq 'previous'){$page=($page+$view.Pages-1)%$view.Pages;continue}
+        if($choice -eq 'next'){$page=($page+1)%$view.Pages;continue}
+        try{
+            if($Actions -and $choice -eq '7' -and !$canSaveLast){$Notice=Get-Text 'NoSavedRole';continue}
+            if($Actions -and $document.DamagedCount -and $choice -in '7','8'){$Notice=Get-Text 'ProfilesDamagedNotice' @($document.DamagedCount);continue}
+            if($Actions -and $choice -eq '7'){$Notice=Save-LastProfile;continue}
+            if($Actions -and $choice -eq '8'){
+                if(!$document.items.Count){$Notice=Get-Text 'NoProfiles';continue}
+                $Notice=Show-ProfileManagement;continue
+            }
+            $index=[int]$choice-1
+            if($index -ge 0 -and $index -lt $view.Items.Count){return $view.Items[$index]}
+        }catch{$Notice=Get-Text 'ProfileActionError' @($_.Exception.Message)}
+    }
+}
+
+function Show-ProfileManagement {
+    $profile=Read-ProfileSelection
+    if($null -eq $profile){return $null}
+    Show-Header (Get-Text 'ManageProfilesTitle')
+    Write-UiPanel $profile.name @([pscustomobject]@{Text=(Get-ProfileDetails $profile);Role='muted';Clip=$true})
+    Write-UiText ''
+    Write-UiPanel (Get-Text 'MenuSectionTitle') @((Get-Text 'EditProfileItem'),(Get-Text 'RenameProfileItem'),(Get-Text 'DeleteProfileItem'))
+    Show-BackHint
+    $choice=Read-MenuChoice
+    if($null -eq $choice){return $null}
+    $candidate=ConvertTo-SavedProfile $profile
+    switch($choice){
+        '1'{
+            Show-Header (Get-Text 'EditProfileTitle' @($profile.name))
+            $config=if($profile.role -eq 'client'){Read-ClientForm $profile.config}else{Read-ServerForm $profile.config}
+            if($null -eq $config){return $null}
+            $candidate.config=ConvertTo-ProfileConfig $profile.role $config
+            if(!(Confirm-ProfileAction 'SaveProfileQuestion' $candidate)){return $null}
+            Set-SavedProfile $candidate $profile
+            return Get-Text 'ProfileSaved' @($profile.name)
+        }
+        '2'{
+            Show-Header (Get-Text 'RenameProfileTitle')
+            $name=Read-ProfileName $profile.name
+            if($null -eq $name -or $name -ceq $profile.name){return $null}
+            $candidate.name=$name;Set-SavedProfile $candidate $profile
+            return Get-Text 'ProfileRenamed' @($name)
+        }
+        '3'{
+            if(!(Confirm-ProfileAction 'DeleteProfileQuestion' $profile)){return $null}
+            Remove-SavedProfile $profile
+            return Get-Text 'ProfileDeleted' @($profile.name)
+        }
+    }
+}
+
+function Show-Profiles {
+    $profile=Read-ProfileSelection -Actions
+    if($null -eq $profile){return}
+    Start-RoleSession $profile.role (ConvertTo-ProfileConfig $profile.role $profile.config)
+}
+
+function Test-ClientWindowOpen {
+    if(!$script:ClientWindow){return $false}
+    if(!$script:ClientWindow.HasExited){return $true}
+    $script:ClientWindow.Dispose();$script:ClientWindow=$null
+    return $false
+}
+
+function Start-RoleSession([ValidateSet('client','server')][string]$role,$configuration) {
+    if($role -eq 'client' -and (Test-ClientWindowOpen)){
+        Write-UiText (Get-Text 'ClientWindowOpen') -Role muted;Wait-ForKey;return
+    }
     if($role -eq 'server'){
         if($script:ServerSeparateWindow){
-            $env:IPERF_TOOL_ARGS=[string]$last.options
-            Start-Process $env:ComSpec -ArgumentList ('/d /v:off /s /c ""%IPERF_TOOL_FILE%" --server '+$last.port+'"')
-        }else{$null=Invoke-ServerSession $last.port $last.options}
+            $env:IPERF_TOOL_ARGS=[string]$configuration.options
+            Start-Process $env:ComSpec -ArgumentList ('/d /v:off /s /c ""%IPERF_TOOL_FILE%" --server '+$configuration.port+'"')
+        }else{$null=Invoke-ServerSession $configuration.port $configuration.options}
     }else{
         if($script:ClientSeparateWindow){
-            $env:IPERF_TOOL_CLIENT=$last|ConvertTo-Json -Compress
-            try{
-                $script:ClientWindow=Start-Process $env:ComSpec -ArgumentList '/d /v:off /s /c ""%IPERF_TOOL_FILE%" --client"' -PassThru
-            }finally{$env:IPERF_TOOL_CLIENT=$null}
+            $env:IPERF_TOOL_CLIENT=$configuration|ConvertTo-Json -Compress
+            try{$script:ClientWindow=Start-Process $env:ComSpec -ArgumentList '/d /v:off /s /c ""%IPERF_TOOL_FILE%" --client"' -PassThru}
+            finally{$env:IPERF_TOOL_CLIENT=$null}
         }
-        Save-ClientSettings $last
-        if(!$script:ClientSeparateWindow){$null=Invoke-ClientSession $last}
+        Save-ClientSettings $configuration
+        if(!$script:ClientSeparateWindow){$null=Invoke-ClientSession $configuration}
     }
 }
 
@@ -1889,7 +2325,7 @@ while($true){
     $choice=Read-MenuChoice -MainMenu -ServerSettingsStamp $serverSettingsStamp
     if($choice -eq 'refresh'){continue}
     if($null -eq $choice){break}
-    if($choice -notmatch '^[1-7]$'){Write-UiText (Get-Text 'UnavailableMenuItem');Wait-ForKey;continue}
+    if($choice -notmatch '^[1-8]$'){Write-UiText (Get-Text 'UnavailableMenuItem');Wait-ForKey;continue}
     try{
         switch($choice){
             '1'{Invoke-RoleAction 'client' 'new'}
@@ -1898,7 +2334,8 @@ while($true){
             '4'{Invoke-RoleAction 'server' 'new'}
             '5'{Invoke-RoleAction 'server' 'repeat'}
             '6'{Invoke-RoleAction 'server' 'edit'}
-            '7'{Show-UiOptions}
+            '7'{Show-Profiles}
+            '8'{Show-UiOptions}
         }
     }catch{Write-UiText (Get-Text 'MainActionError' @($_));Wait-ForKey}
 }
