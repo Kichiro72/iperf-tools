@@ -54,4 +54,10 @@
 
 ## Разработка
 
+Оболочка использует [iperf3 от ESnet](https://github.com/esnet/iperf). Исходный код и изменения iperf3 доступны в [основном репозитории](https://github.com/esnet/iperf) и [релизах](https://github.com/esnet/iperf/releases).
+
+Проверены iperf3 **3.21** (полный локальный сетевой прогон) и **3.22.2** (короткие TCP, UDP, двунаправленные тесты и совместимость с 3.21 в обе стороны).
+
+[Watch iperf releases](https://github.com/Kichiro72/iperf-tools/actions/workflows/watch-iperf.yml) раз в сутки проверяет последний стабильный релиз ESnet. Для версии новее 3.22.2 создаётся задача с русским и английским списком проверок. Повторные задачи для того же релиза не создаются, включая уже закрытые. Проверку можно запустить вручную через Run workflow.
+
 [Проверки](docs/TESTING.md) · [Сообщить об ошибке](https://github.com/Kichiro72/iperf-tools/issues)

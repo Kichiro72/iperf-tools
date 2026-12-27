@@ -22,3 +22,6 @@ jobs:
       - name: Test profiles in Windows PowerShell 5.1
         shell: powershell
         run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/Test-Profiles.ps1
+      - name: Test upstream release watcher
+        shell: powershell
+        run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/Test-UpstreamWatch.ps1

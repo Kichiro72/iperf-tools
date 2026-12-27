@@ -54,4 +54,10 @@ With `--logfile`, iperf3 manages the log; the wrapper does not offer a second sa
 
 ## Development
 
+The wrapper uses [ESnet iperf3](https://github.com/esnet/iperf). iperf3 source code and changes are available in the [upstream repository](https://github.com/esnet/iperf) and [releases](https://github.com/esnet/iperf/releases).
+
+Tested with iperf3 **3.21** (a full local network run) and **3.22.2** (short TCP, UDP, bidirectional tests and interoperability with 3.21 in both directions).
+
+[Watch iperf releases](https://github.com/Kichiro72/iperf-tools/actions/workflows/watch-iperf.yml) checks the latest stable ESnet release daily. For a version newer than 3.22.2, it creates an issue with Russian and English checklists. Duplicate issues for the same release are skipped, including closed ones. You can also use Run workflow to check manually.
+
 [Testing](docs/TESTING.en.md) · [Report a bug](https://github.com/Kichiro72/iperf-tools/issues)
