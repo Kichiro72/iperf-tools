@@ -1,4 +1,4 @@
-﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.8.0.bat'))
+﻿param([string]$ScriptPath = (Join-Path $PSScriptRoot '../iperf-tools-v4.9.0.bat'))
 $ErrorActionPreference='Stop'
 $ScriptPath=(Resolve-Path -LiteralPath $ScriptPath).Path
 $source=[IO.File]::ReadAllText($ScriptPath)

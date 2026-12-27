@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.md)
 
+## 4.9.0
+
+- Added measurement history with repeat, create profile and view result actions. Enable it in options; it is off by default.
+- Added support for streaming JSON and multiple measurements in a shared result file. Viewing an entry shows the selected test's result.
+- Improved handling of damaged entries, locked files and long-running server sessions.
+
 ## 4.8.0
 
 - Added client and server profiles with save, run, edit, rename and delete actions.

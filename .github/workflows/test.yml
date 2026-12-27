@@ -25,3 +25,7 @@ jobs:
       - name: Test upstream release watcher
         shell: powershell
         run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/Test-UpstreamWatch.ps1
+
+      - name: Test history in Windows PowerShell 5.1
+        shell: powershell
+        run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/Test-History.ps1

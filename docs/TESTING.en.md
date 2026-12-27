@@ -7,6 +7,7 @@ Run the automated checks in Windows PowerShell 5.1 from the repository root:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Summary.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Interface.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-History.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Profiles.ps1
 ```
 
@@ -32,3 +33,9 @@ Before release, the working build was tested on Windows 11 with iperf3 3.21: cur
 Closing a window with its close button should be checked separately. Child process cleanup uses a Windows Job Object; if unavailable, the app warns and continues in fallback mode.
 
 Profile checks cover writes, edits, deletion, cross-process conflicts, damaged entries and results screen restoration. Before 4.8.0, a full local network run and profile window checks with Russian names were completed; subsequent changes received targeted checks. Clipboard paste and held keys in Windows Terminal have not been separately tested.
+
+## 4.9.0 checks
+
+Added history checks for the enable setting, cross-process writes, damaged entries, size limits, `json-stream`, shared file ranges and changes to a saved file. Tests cover log truncation during reading, deferred client exit status and the 16 MiB range boundary. Oversized or unavailable ranges use the retained excerpt.
+
+History received targeted local network tests with iperf3 3.22.2. A full network run was performed earlier on the development branch; subsequent fixes received separate targeted checks. Automated checks are repeated for the release BAT. Held keys and clipboard paste in Windows Terminal have not been separately tested.

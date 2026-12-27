@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "IPERF_TOOL_VERSION=4.8.0"
+set "IPERF_TOOL_VERSION=4.9.0"
 title iperf3 tools v%IPERF_TOOL_VERSION%
 set "IPERF_TOOL_FILE=%~f0"
 set "IPERF_MODE=%~1"
@@ -11,10 +11,11 @@ exit /b %errorlevel%
 function Get-ToolLimits {
     if(!$script:ToolLimits){
         $script:ToolLimits=@{
+            HistoryBytes=4194304; HistoryCount=100; HistoryOutputCharacters=16384; HistoryInputCharacters=2097152; HistoryReadBytes=16384; HistoryRangeBytes=16777216
             ProfilesBytes=262144; ProfilesCount=100; ProfileNameCharacters=64; ProfileOptionsCharacters=8192; ProfilesPageItems=4
             PreferencesBytes=4096; SettingsBytes=65536; ErrorTailBytes=65536; ResultCharacters=2097152
             EvictCharacters=65536; ReadCharacters=4096; PendingCharacters=8192
-            KeyboardMilliseconds=50; SettingsMilliseconds=500; ReadWaitMilliseconds=25
+            KeyboardMilliseconds=50; SettingsMilliseconds=500; ReadWaitMilliseconds=25; NoticeMilliseconds=3000
             InfoTimeoutMilliseconds=10000; ExitTimeoutMilliseconds=3000; PreferenceLockMilliseconds=5000
             PortCandidates=100; BindRetries=3; ListenerProbeMilliseconds=500
             SettingsSaveRetryMilliseconds=1000; SettingsSaveRetryMaxMilliseconds=30000
@@ -103,6 +104,7 @@ function Get-ColorCode([string]$hex,[switch]$Background) {
 # Native UTF-16 output avoids the cached OEM writer used by Windows PowerShell 5.1.
 function Write-UiText {
     param([object]$Object='', [switch]$NoNewline, [ValidateSet('normal','accent','muted','success')][string]$Role='normal')
+    if($null -ne $script:UiCapture){$null=$script:UiCapture.Append([string]$Object);if(!$NoNewline){$null=$script:UiCapture.AppendLine()};return}
     $text=[string]$Object
     if(!$NoNewline){$text += [Environment]::NewLine}
     try {
@@ -174,27 +176,32 @@ function Write-UiPanel([string]$title,[object[]]$rows) {
 function Write-MenuFooter {
     $width=Get-PanelWidth
     $profiles=(Get-Text 'ProfilesSectionItem').Trim()
+    $history=(Get-Text 'HistorySectionItem').Trim()
     $options=(Get-Text 'OptionsSectionItem').Trim()
-    $left=$profiles+'   '+$options
+    $left=$profiles+' '+$history+' '+$options
     $right=(Get-Text 'ExitHint').Trim()
-    $leftWidth=[int][Math]::Floor(($width-4)/2)
+    $leftWidth=[Math]::Max([int][Math]::Floor(($width-4)/2),$left.Length+2)
     $rightWidth=$width-4-$leftWidth
     if($width -lt (Get-ToolLimits).FooterMinWidth -or $left.Length -gt $leftWidth-2 -or $right.Length -gt $rightWidth-2){
-        Write-UiPanel (Get-Text 'MenuSectionTitle') @($profiles,$options)
+        $historyRole=if($script:HistoryEnabled){'normal'}else{'muted'}
+        Write-UiPanel (Get-Text 'MenuSectionTitle') @($profiles,[pscustomobject]@{Text=$history;Role=$historyRole},$options)
+        if($script:MenuChoices -notcontains 8){$script:MenuChoices+=8}
         Write-UiText ''
         Write-UiPanel (Get-Text 'ControlsTitle') @([pscustomobject]@{Text=$right;Role='muted'})
         return
     }
-    $script:MenuChoices += 7,8
+    $script:MenuChoices += 7,8,9
     $leftTitle=' '+(Get-Text 'MenuSectionTitle')+' '
     $rightTitle=' '+(Get-Text 'ControlsTitle')+' '
     $leftTop='╭─'+$leftTitle+('─'*($leftWidth-1-$leftTitle.Length))+'╮'
     $rightTop='╭─'+$rightTitle+('─'*($rightWidth-1-$rightTitle.Length))+'╮'
     Write-UiText ('  '+$leftTop+'  '+$rightTop) -Role accent
     Write-UiText '  │ ' -NoNewline -Role accent
-    foreach($item in @($profiles,$options)){
-        if($item -eq $options){Write-UiText '   ' -NoNewline}
-        if($item -match '^(\d+\.)(.*)$'){
+    foreach($item in @($profiles,$history,$options)){
+        if($item -ne $profiles){Write-UiText ' ' -NoNewline}
+        if($item -eq $history -and !$script:HistoryEnabled){
+            Write-UiText $item -NoNewline -Role muted
+        }elseif($item -match '^(\d+\.)(.*)$'){
             Write-UiText $Matches[1] -NoNewline -Role accent
             Write-UiText $Matches[2] -NoNewline
         }else{Write-UiText $item -NoNewline}
@@ -444,7 +451,27 @@ function Initialize-Messages {
         ProfileDeleted = @{ru='Профиль «{0}» удалён.'; en='Profile "{0}" deleted.'}
         SaveAsProfileHint = @{ru='  [P] Сохранить как профиль'; en='  [P] Save as profile'}
         FinishTestPrompt = @{ru='  [Enter / Esc] Закрыть тест'; en='  [Enter / Esc] Close test'}
-        OptionsSectionItem = @{ru='8. Опции'; en='8. Options'}
+        HistorySectionItem = @{ru='8. История';en='8. History'}
+        HistoryOption = @{ru='6. История тестов: {0}';en='6. Test history: {0}'}
+        HistoryDisabled = @{ru='История выключена. Включите её в опциях: 9 → 6.';en='History is off. Enable it in Options: 9 -> 6.'}
+        HistoryTitle = @{ru='ИСТОРИЯ ТЕСТОВ';en='TEST HISTORY'}
+        HistoryEmpty = @{ru='Измерений пока нет.';en='No measurements yet.'}
+        HistoryFormatError = @{ru='Неверный формат history.json. Исходный файл сохранён.';en='Invalid history.json format. The original file is preserved.'}
+        HistoryReadError = @{ru='Не удалось прочитать историю. {0}';en='Could not read history. {0}'}
+        HistoryDamagedNotice = @{ru='Пропущено повреждённых записей: {0}. Исправные доступны. Новые записи заблокированы; исходный history.json сохранён.';en='Skipped damaged entries: {0}. Valid entries remain available. New writes are blocked; the original history.json is preserved.'}
+        HistoryWriteError = @{ru='Не удалось записать историю. Тест продолжается. {0}';en='Could not save history. The test continues. {0}'}
+        HistoryBusy = @{ru='История занята другим окном.';en='History is busy in another window.'}
+        HistoryExcerptNotice = @{ru='История хранит только сокращённый фрагмент вывода.';en='History retains only an output excerpt.'}
+        HistoryLogPath = @{ru='  Файл результата: {0}';en='  Result file: {0}'}
+        HistoryRepeat = @{ru='1. Повторить запуск';en='1. Repeat test'}
+        HistorySaveProfile = @{ru='2. Сохранить как профиль';en='2. Save as profile'}
+        HistoryOpenLog = @{ru='3. Посмотреть результат';en='3. View result'}
+        HistoryLogMissing = @{ru='Файл результата недоступен. Показан фрагмент из истории.';en='The result file is unavailable. Showing the excerpt from history.'}
+        HistoryOpenLogTitle = @{ru='РЕЗУЛЬТАТ ТЕСТА';en='TEST RESULT'}
+        ResultExcerptNotice = @{ru='Показан конец результата выбранного измерения.';en='Showing the end of the selected measurement.'}
+        HistoryOwnExcerpt = @{ru='Показан сохранённый фрагмент выбранного измерения.';en='Showing the retained excerpt of the selected measurement.'}
+        HistoryLogReadFailed = @{ru='Не удалось прочитать файл результата для истории: {0}';en='Could not read the result file for history: {0}'}
+        OptionsSectionItem = @{ru='9. Опции'; en='9. Options'}
         NewClientAction = @{ru='1. Новый тест'; en='1. New test'}
         RepeatClientAction = @{ru='2. Повторить последний тест'; en='2. Repeat last test'}
         EditClientAction = @{ru='3. Изменить последний тест'; en='3. Edit last test'}
@@ -521,7 +548,7 @@ function Set-UiTheme([ValidateSet('classic','dark','light')][string]$theme) {
 }
 function Read-UiPreferences {
     $path = Join-Path $root 'preferences.json'
-    $result = [pscustomobject]@{language=$null; theme='dark';clientWindow=$true;serverWindow=$true}
+    $result = [pscustomobject]@{language=$null; theme='dark';clientWindow=$true;serverWindow=$true;historyEnabled=$false}
     if (![IO.File]::Exists($path)) { return $result }
     if ((Get-Item -LiteralPath $path).Length -gt (Get-ToolLimits).PreferencesBytes) { throw [IO.InvalidDataException]::new((Get-Text 'PrefsFormatError')) }
     $json = [IO.File]::ReadAllText($path).Trim()
@@ -536,7 +563,7 @@ function Read-UiPreferences {
     }
     if ($null -ne $saved.language) { $result.language = [string]$saved.language }
     if ($null -ne $saved.theme) { $result.theme = [string]$saved.theme }
-    foreach($field in @('clientWindow','serverWindow')){
+    foreach($field in @('clientWindow','serverWindow','historyEnabled')){
         if($null -ne $saved.$field){
             if($saved.$field -isnot [bool]){throw [IO.InvalidDataException]::new((Get-Text 'PrefsFormatError'))}
             $result.$field=$saved.$field
@@ -545,10 +572,10 @@ function Read-UiPreferences {
     return $result
 }
 
-function Save-UiPreference([ValidateSet('language','theme','clientWindow','serverWindow')][string]$name, [object]$value) {
+function Save-UiPreference([ValidateSet('language','theme','clientWindow','serverWindow','historyEnabled')][string]$name, [object]$value) {
     if (($name -eq 'language' -and $value -cnotin 'ru','en') -or
         ($name -eq 'theme' -and $value -cnotin 'classic','dark','light') -or
-        ($name -in 'clientWindow','serverWindow' -and $value -isnot [bool])) { throw [IO.InvalidDataException]::new((Get-Text 'PrefsFormatError')) }
+        ($name -in 'clientWindow','serverWindow','historyEnabled' -and $value -isnot [bool])) { throw [IO.InvalidDataException]::new((Get-Text 'PrefsFormatError')) }
     $mutex = [Threading.Mutex]::new($false, 'Local\iperf-tools-preferences')
     $owned = $false
     $tmp = $null
@@ -562,7 +589,7 @@ function Save-UiPreference([ValidateSet('language','theme','clientWindow','serve
             $recover = $true
             $language = if ($script:UiLanguage -cin 'ru','en') { $script:UiLanguage } else { $null }
             $theme = if ($script:UiTheme -cin 'classic','dark','light') { $script:UiTheme } else { 'dark' }
-            $saved = [pscustomobject]@{language=$language;theme=$theme;clientWindow=($script:ClientSeparateWindow -ne $false);serverWindow=($script:ServerSeparateWindow -ne $false)}
+            $saved = [pscustomobject]@{language=$language;theme=$theme;clientWindow=($script:ClientSeparateWindow -ne $false);serverWindow=($script:ServerSeparateWindow -ne $false);historyEnabled=($script:HistoryEnabled -eq $true)}
         }
         $saved.$name = $value
         [void][IO.Directory]::CreateDirectory($root)
@@ -678,7 +705,8 @@ function Show-UiOptions {
         $themeKey = switch ($script:UiTheme) { 'dark' {'ThemeDark'}; 'light' {'ThemeLight'}; default {'ThemeClassic'} }
         $clientState=if($script:ClientSeparateWindow){Get-Text 'EnabledValue'}else{Get-Text 'DisabledValue'}
         $serverState=if($script:ServerSeparateWindow){Get-Text 'EnabledValue'}else{Get-Text 'DisabledValue'}
-        Write-UiPanel '' @((Get-Text 'LanguageItem' @($language)),(Get-Text 'ThemeItem' @((Get-Text $themeKey))),(Get-Text 'ExecutablePathItem'),(Get-Text 'ClientWindowOption' @($clientState)),(Get-Text 'ServerWindowOption' @($serverState)))
+        $historyState=if($script:HistoryEnabled){Get-Text 'EnabledValue'}else{Get-Text 'DisabledValue'}
+        Write-UiPanel '' @((Get-Text 'LanguageItem' @($language)),(Get-Text 'ThemeItem' @((Get-Text $themeKey))),(Get-Text 'ExecutablePathItem'),(Get-Text 'ClientWindowOption' @($clientState)),(Get-Text 'ServerWindowOption' @($serverState)),(Get-Text 'HistoryOption' @($historyState)))
         Show-BackHint
         $choice = Read-MenuChoice
         if ($null -eq $choice) { return }
@@ -692,6 +720,11 @@ function Show-UiOptions {
             try{Save-UiPreference $field $value;Show-PreferencesRecovery}
             catch{Write-Warning (Get-Text 'PrefsSaveError' @($_.Exception.Message));Wait-ForKey}
         }
+        elseif($choice -eq '6'){
+            Set-HistoryEnabled (!$script:HistoryEnabled)
+            try{Save-UiPreference historyEnabled $script:HistoryEnabled;Show-PreferencesRecovery}
+            catch{Write-Warning (Get-Text 'PrefsSaveError' @($_.Exception.Message));Wait-ForKey}
+        }
         else { Write-UiText (Get-Text 'InvalidChoice'); Wait-ForKey }
     }
 }
@@ -700,10 +733,12 @@ function Initialize-Interface {
     Initialize-Messages
     Set-UiLanguage 'ru'
     try { $saved = Read-UiPreferences }
-    catch { Write-Warning (Get-Text 'PrefsReadError' @($_.Exception.Message)); $saved = [pscustomobject]@{language=$null;theme='dark';clientWindow=$true;serverWindow=$true} }
+    catch { Write-Warning (Get-Text 'PrefsReadError' @($_.Exception.Message)); $saved = [pscustomobject]@{language=$null;theme='dark';clientWindow=$true;serverWindow=$true;historyEnabled=$false} }
     $script:ClientSeparateWindow=$saved.clientWindow
     $script:ServerSeparateWindow=$saved.serverWindow
+    Set-HistoryEnabled ([bool]$saved.historyEnabled)
     if ($env:IPERF_MODE -in '--server','--client') {
+        if($script:InheritedHistory -in '0','1'){Set-HistoryEnabled ($script:InheritedHistory -eq '1')}
         # Test windows inherit active selections, including session-only changes.
         $language = $script:InheritedLanguage
         if ($language -cin 'ru','en') { Set-UiLanguage $language }
@@ -831,6 +866,10 @@ function Read-MenuChoice([switch]$MainMenu,[string]$DefaultChoice='', [string]$S
     $checkSettings=$true
     while($true){
         if($MainMenu){
+            if($script:MainNoticeTimer -and $script:MainNoticeTimer.ElapsedMilliseconds -ge $limits.NoticeMilliseconds){
+                $script:MainNotice=$null;$script:MainNoticeTimer=$null
+                return 'refresh'
+            }
             if($checkSettings -or $settingsTimer.ElapsedMilliseconds -ge $limits.SettingsMilliseconds){
                 if((Get-ServerSettingsStamp) -cne $ServerSettingsStamp){return 'refresh'}
                 $settingsTimer.Restart()
@@ -1201,7 +1240,8 @@ function Show-TestSummary([Text.StringBuilder]$buffer, [bool]$cancelled, [int]$c
             return
         }
         try {
-            $json = $text | ConvertFrom-Json
+            $json = ConvertFrom-IperfJsonOutput $text
+            if(!$json){Write-UiText (Get-Text 'NoFinalStatistics');return}
             $groups = ,@('sum_received','sum_sent',(Get-Text 'JsonSpeedLabel'))
             if ($json.start.test_start.bidir) {
                 $groups = @(@('sum_received','sum_sent',(Get-Text 'JsonForwardLabel')),
@@ -1382,7 +1422,7 @@ function Request-ResultSave([System.Text.StringBuilder]$buffer, [string]$role, [
             if ($Truncated) { $notice += (Get-Text 'TruncatedFileNotice') }
             [IO.File]::WriteAllText($path, $notice + $buffer.ToString())
             Write-UiText (Get-Text 'ResultSaved' @(($path)))
-            break
+            return $path
         } catch {
             Write-UiText (Get-Text 'SaveResultError' @(($_)))
             Write-UiText (Get-Text 'SaveResultRetry')
@@ -1467,6 +1507,9 @@ function Read-NewLogTail([string]$path,[long]$initialLength) {
 }
 
 function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]$RunState) {
+    $sessionHistoryIds=[Collections.Generic.List[string]]::new()
+    $historySavedAtIdle=$false
+    $historyLogState=$null
     $limits=Get-ToolLimits
     if($RunState){$RunState.BindConflict=$false;$RunState.SettingsSaved=$false;$RunState.SettingsSaveAttempted=$false;$RunState.SettingsRetryMilliseconds=$limits.SettingsSaveRetryMilliseconds}
     if ($supportsFlush -and $options -cnotcontains '--forceflush') {
@@ -1488,6 +1531,13 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
     $explicitLogPath=if($explicitLog){Get-ExplicitLogPath $options}else{$null}
     $initialLogLength=0L
     if($explicitLogPath){try{$file=[IO.FileInfo]::new($explicitLogPath);if($file.Exists){$initialLogLength=$file.Length}}catch{}}
+    if($script:HistoryEnabled -and $explicitLogPath){
+        try{
+            $historyConfig=if($RunState){if($role -eq 'server'){$RunState.ServerConfig}else{$RunState.ClientConfig}}else{$null}
+            $historyJson=($options -ccontains '-J' -or $options -ccontains '--json' -or $options -ccontains '--json-stream')
+            $historyLogState=New-HistoryLogState $explicitLogPath $initialLogLength $role $historyConfig $historyJson $sessionHistoryIds
+        }catch{Show-HistoryWriteError $_.Exception.Message}
+    }
     $hasMeasurement = $false
     $bufferTruncated = $false
     $buffer = New-Object System.Text.StringBuilder
@@ -1583,6 +1633,13 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
                     $reads[$i] = $streams[$i].ReadAsync($chunks[$i], 0, $limits.ReadCharacters)
                 }
                 foreach ($line in $lines) {
+                    if($script:HistoryEnabled -and $role -eq 'server' -and !$explicitLog -and $RunState){
+                        if($line -match '\bAccepted connection from '){$historySavedAtIdle=$false}
+                        if($line -match '\bServer listening on \d+'){
+                            $id=Add-TestHistory $buffer.ToString() server $RunState.ServerConfig $false 0 $bufferTruncated
+                            if($id){Add-HistoryId $sessionHistoryIds $id;$historySavedAtIdle=$true}
+                        }
+                    }
                     Write-UiText "  $line"
                     if($role -eq 'server' -and $line -match '\bServer listening on \d+'){$serverReady=$true}
                     if (!$explicitLog) {
@@ -1593,6 +1650,7 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
                     }
                 }
             }
+            if($historyLogState -and (Read-HistoryLog $historyLogState) -gt 0){$idle=$false}
             if($role -eq 'server' -and $RunState -and !$RunState.SettingsSaved){
                 if(!$serverReady -and !$process.HasExited -and $listenerTimer.ElapsedMilliseconds -ge $limits.ListenerProbeMilliseconds){
                     $serverReady=Test-ServerListening $RunState.ServerConfig.port $process.Id
@@ -1609,6 +1667,7 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
                 else { [Threading.Thread]::Sleep($limits.ReadWaitMilliseconds) }
             }
         }
+        if($historyLogState){while((Read-HistoryLog $historyLogState) -gt 0){}}
         if (!$process.WaitForExit($limits.ExitTimeoutMilliseconds)) { throw (Get-Text 'ProcessExitTimeout') }
         if (!$cancelled) { Write-UiText (Get-Text 'IperfExitCode' @(($($process.ExitCode)))) }
         $code = $process.ExitCode
@@ -1617,10 +1676,11 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
             if ($started -and !$process.HasExited) { $process.Kill() }
         } finally {
             $process.Dispose()
+            Close-HistoryLog $historyLogState
             if($processJob -ne [IntPtr]::Zero){[IperfTools.UnicodeOutput]::ReleaseProcess($processJob)}
         }
     }
-    $loggedOutput=if($explicitLog -and $role -eq 'server'){Read-NewLogTail $explicitLogPath $initialLogLength}else{''}
+    $loggedOutput=if($explicitLog){Read-NewLogTail $explicitLogPath $initialLogLength}else{''}
     if($role -eq 'server' -and $RunState -and !$RunState.SettingsSaveAttempted -and ($serverReady -or (Test-ServerLogStarted $loggedOutput))){
         # A one-off logged test may finish before the first live listener probe.
         Invoke-ServerSettingsSave $RunState
@@ -1644,14 +1704,48 @@ function Invoke-Test([string[]]$options, $keyboard = $Host.UI.RawUI, [hashtable]
     }
     if ($bufferTruncated) { Write-UiText (Get-Text 'TruncatedNotice') }
     $profileConfig=if($RunState){if($role -eq 'server'){$RunState.ServerConfig}else{$RunState.ClientConfig}}else{$null}
+    if($script:HistoryEnabled -and !$explicitLog){
+    $historyText=$buffer.ToString()
+    if(!($role -eq 'server' -and $historySavedAtIdle -and $idleServer)){
+        $historyCode=if($role -eq 'server' -and $idleServer){0}else{$code}
+        $historyLog=''
+        $historyStreamStart=$null;$historyLastInterval=$null;$historyGotEnd=$false
+        $historyChunks=@(Get-HistoryChunks $historyText $role)
+        # Completed text-server tests were already saved at the listening boundaries.
+        if($role -eq 'server' -and $sessionHistoryIds.Count -gt 0 -and !$historyText.TrimStart().StartsWith('{')){$historyChunks=@($historyChunks|Select-Object -Last 1)}
+        for($historyIndex=0;$historyIndex -lt $historyChunks.Count;$historyIndex++){
+            $lastChunk=$historyIndex -eq $historyChunks.Count-1
+            $chunkInterrupted=$lastChunk -and $interruptedMeasurement
+            $chunkCode=if($lastChunk){$historyCode}else{0}
+            if($role -eq 'server' -and $historyChunks[$historyIndex].TrimStart().StartsWith('{')){
+                try{$parsedHistory=$historyChunks[$historyIndex]|ConvertFrom-Json;if($null -ne $parsedHistory.end -or $parsedHistory.event -eq 'end'){$chunkInterrupted=$false;$chunkCode=0}}catch{}
+            }
+            try{
+                $streamEvent=$historyChunks[$historyIndex]|ConvertFrom-Json
+                if($streamEvent.event -eq 'start'){$historyStreamStart=$streamEvent.data;$historyLastInterval=$null;$historyGotEnd=$false;continue}
+                if($streamEvent.event -eq 'interval'){$historyLastInterval=$historyChunks[$historyIndex];continue}
+                if($streamEvent.event -eq 'end'){$historyGotEnd=$true}
+            }catch{}
+            $id=Add-TestHistory $historyChunks[$historyIndex] $role $profileConfig $chunkInterrupted $chunkCode $bufferTruncated $historyLog -StreamStart $historyStreamStart
+            if($id){Add-HistoryId $sessionHistoryIds $id}
+        }
+        if($interruptedMeasurement -and !$historyGotEnd -and $historyLastInterval){
+            $id=Add-TestHistory $historyLastInterval $role $profileConfig $true $code $bufferTruncated $historyLog -StreamStart $historyStreamStart
+            Add-HistoryId $sessionHistoryIds $id
+        }
+    }
+    }
+    if($script:HistoryEnabled -and $historyLogState){Finish-HistoryLog $historyLogState $interruptedMeasurement $code}
+    $savedLog=$null
     if ($explicitLog -or !$hasMeasurement) {
         if (!$cancelled -and !($RunState -and $RunState.BindConflict)) {
-            if($profileConfig){Request-ResultSave $buffer $role -NoResult -ProfileConfig $profileConfig -ExitCode $code -keyboard $keyboard -Cancelled:$cancelled}
+            if($profileConfig){$savedLog=Request-ResultSave $buffer $role -NoResult -ProfileConfig $profileConfig -ExitCode $code -keyboard $keyboard -Cancelled:$cancelled}
             else{Wait-ForKey}
         }
     } else {
-        Request-ResultSave $buffer $role -Interrupted:$interruptedMeasurement -Truncated:$bufferTruncated -keyboard $keyboard -ProfileConfig $profileConfig -ExitCode $code -Cancelled:$cancelled
+        $savedLog=Request-ResultSave $buffer $role -Interrupted:$interruptedMeasurement -Truncated:$bufferTruncated -keyboard $keyboard -ProfileConfig $profileConfig -ExitCode $code -Cancelled:$cancelled
     }
+    if($savedLog){Set-HistoryLog $sessionHistoryIds.ToArray() $savedLog}
     if ($cancelled) { return 130 }
     return $code
 }
@@ -2188,6 +2282,463 @@ function Start-RoleSession([ValidateSet('client','server')][string]$role,$config
     }
 }
 
+function Add-HistoryId([Collections.Generic.List[string]]$ids,[string]$id) {
+    if(!$id){return}
+    $ids.Add($id)
+    $extra=$ids.Count-(Get-ToolLimits).HistoryCount
+    if($extra -gt 0){$ids.RemoveRange(0,$extra)}
+}
+
+function New-HistoryLogState([string]$path,[long]$offset,[string]$role,$config,[bool]$json,[Collections.Generic.List[string]]$ids) {
+    return @{
+        Path=[IO.Path]::GetFullPath($path);Offset=$offset;Role=$role;Config=$config;Json=$json;Ids=$ids
+        Stream=$null;Decoder=[Text.Encoding]::UTF8.GetDecoder();Bytes=[byte[]]::new(4096);Chars=[char[]]::new(8192)
+        Buffer=[Text.StringBuilder]::new();Pending='';Truncated=$false;Depth=0;InString=$false;Escape=$false;Failed=$false
+        BytePosition=$offset;LineOffset=$offset;LineEnd=$offset;RecordStart=$offset;RecordEnd=$offset
+        StreamStart=$null;StreamStartOffset=-1L;StreamInterval=$null;StreamIntervalEnd=-1L;ClientStreamEnd=$null;LastReadError=''
+    }
+}
+
+function Complete-HistoryLogTest([hashtable]$state,[bool]$cancelled,[int]$code) {
+    if($state.Buffer.Length){
+        $id=Add-TestHistory $state.Buffer.ToString() $state.Role $state.Config $cancelled $code $state.Truncated $state.Path -LogStart $state.RecordStart -LogEnd $state.RecordEnd
+        Add-HistoryId $state.Ids $id
+    }
+    $null=$state.Buffer.Clear();$state.Truncated=$false
+}
+
+function Add-HistoryLogBuffer([hashtable]$state,[string]$text) {
+    $state.Truncated=(Add-ResultLine $state.Buffer $text (Get-ToolLimits).HistoryInputCharacters -NoNewline) -or $state.Truncated
+}
+
+function Add-HistoryLogLine([hashtable]$state,[string]$line) {
+    if($state.Role -eq 'server'){
+        if($line -match '\bServer listening on \d+'){
+            $state.RecordEnd=$state.LineOffset
+            Complete-HistoryLogTest $state $false 0
+            $state.RecordStart=$state.LineEnd
+            return
+        }
+        if($line -match '\bAccepted connection from '){$state.RecordEnd=$state.LineOffset;Complete-HistoryLogTest $state $false 0;$state.RecordStart=$state.LineOffset}
+    }
+    Add-HistoryLogBuffer $state ($line+"`n")
+    $state.RecordEnd=$state.LineEnd
+}
+
+function ConvertFrom-IperfJsonOutput([string]$text) {
+    try{$single=$text|ConvertFrom-Json;if(!$single.event){return $single}}catch{}
+    $start=$null;$end=$null
+    foreach($part in @(Get-HistoryChunks $text server)){
+        try{$event=$part|ConvertFrom-Json}catch{continue}
+        if($event.event -eq 'start'){$start=$event.data;$end=$null}
+        elseif($event.event -eq 'end'){$end=$event.data}
+    }
+    if(!$end){return $null}
+    if(!$start){$start=@{test_start=@{bidir=($null -ne $end.sum_received_bidir_reverse -or $null -ne $end.sum_sent_bidir_reverse)}}}
+    return [pscustomobject]@{start=$start;end=$end}
+}
+
+function Get-HistoryRangeHash([string]$path,[long]$start,[long]$end,[IO.Stream]$stream=$null) {
+    if($start -lt 0 -or $end -le $start -or $end-$start -gt (Get-ToolLimits).HistoryRangeBytes){return ''}
+    $owned=$false;$hash=$null
+    try{
+        if(!$stream){$stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete));$owned=$true}
+        if($stream.Length -lt $end){return ''}
+        $null=$stream.Seek($start,[IO.SeekOrigin]::Begin);$left=$end-$start;$bytes=[byte[]]::new(65536)
+        $hash=[Security.Cryptography.SHA256]::Create()
+        while($left -gt 0){
+            $read=$stream.Read($bytes,0,[int][Math]::Min($bytes.Length,$left));if(!$read){return ''}
+            $null=$hash.TransformBlock($bytes,0,$read,$bytes,0);$left-=$read
+        }
+        $null=$hash.TransformFinalBlock([byte[]]::new(0),0,0)
+        return [BitConverter]::ToString($hash.Hash).Replace('-','')
+    }catch{return ''}finally{if($hash){$hash.Dispose()};if($owned -and $stream){$stream.Dispose()}}
+}
+
+function Read-HistoryResult($entry) {
+    $stream=$null
+    try{
+        if($entry.log -and $null -ne $entry.logStart -and $null -ne $entry.logEnd -and $entry.logHash -match '^[A-Fa-f0-9]{64}$'){
+            # Keep one read-only handle through verification and reading, so the file cannot change between them.
+            $stream=[IO.File]::Open($entry.log,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            $hash=Get-HistoryRangeHash $entry.log $entry.logStart $entry.logEnd $stream
+            if($hash -and $hash -ceq $entry.logHash){
+                $start=[Math]::Max([long]$entry.logStart,[long]$entry.logEnd-(Get-ToolLimits).ErrorTailBytes)
+                $null=$stream.Seek($start,[IO.SeekOrigin]::Begin);$bytes=[byte[]]::new([int]($entry.logEnd-$start));$read=0
+                while($read -lt $bytes.Length){$n=$stream.Read($bytes,$read,$bytes.Length-$read);if(!$n){break};$read+=$n}
+                if($read -eq $bytes.Length){
+                    $text=[Text.Encoding]::UTF8.GetString($bytes)
+                    if($start -gt $entry.logStart){$text=(Get-Text 'ResultExcerptNotice')+"`n`n"+$text}
+                    return $text
+                }
+            }
+        }
+    }catch{}finally{if($stream){$stream.Dispose()}}
+    $notice=if($entry.log -and ![IO.File]::Exists($entry.log)){Get-Text 'HistoryLogMissing'}else{Get-Text 'HistoryOwnExcerpt'}
+    return $notice+"`n`n"+$entry.output
+}
+
+function Publish-HistoryJsonObject([hashtable]$state) {
+    $text=$state.Buffer.ToString()
+    try{$parsed=$text|ConvertFrom-Json}catch{$parsed=$null}
+    if($parsed -and $parsed.event){
+        if($parsed.event -eq 'start'){$state.StreamStart=$parsed.data;$state.StreamStartOffset=$state.RecordStart;$state.StreamInterval=$null}
+        elseif($parsed.event -eq 'interval'){$state.StreamInterval=$text;$state.StreamIntervalEnd=$state.RecordEnd}
+        elseif($parsed.event -eq 'end'){
+            $start=if($state.StreamStartOffset -ge 0){$state.StreamStartOffset}else{$state.RecordStart}
+            if($state.Role -eq 'client'){
+                # The event closes the measurement; the client process can still exit with an error.
+                $state.ClientStreamEnd=@{Text=$text;Start=$state.StreamStart;ByteStart=$start;ByteEnd=$state.RecordEnd;Truncated=$state.Truncated}
+            }else{
+                $id=Add-TestHistory $text $state.Role $state.Config $false 0 $state.Truncated $state.Path -StreamStart $state.StreamStart -LogStart $start -LogEnd $state.RecordEnd
+                Add-HistoryId $state.Ids $id
+            }
+            $state.StreamStart=$null;$state.StreamStartOffset=-1L;$state.StreamInterval=$null
+        }
+        $null=$state.Buffer.Clear();$state.Truncated=$false
+    }elseif($state.Role -eq 'server'){Complete-HistoryLogTest $state $false 0}
+}
+
+function Add-HistoryLogText([hashtable]$state,[string]$text) {
+    $base=$state.BytePosition
+    $state.BytePosition+=[Text.Encoding]::UTF8.GetByteCount($text)
+    if(!$state.Json){
+        $parts=@(($state.Pending+$text) -split "`n");$state.Pending=$parts[-1]
+        for($i=0;$i -lt $parts.Count-1;$i++){
+            $state.LineEnd=$state.LineOffset+[Text.Encoding]::UTF8.GetByteCount($parts[$i]+"`n")
+            Add-HistoryLogLine $state $parts[$i].TrimEnd("`r")
+            $state.LineOffset=$state.LineEnd
+        }
+        if($state.Pending.Length -gt (Get-ToolLimits).PendingCharacters){
+            Add-HistoryLogBuffer $state $state.Pending
+            $state.LineOffset+=[Text.Encoding]::UTF8.GetByteCount($state.Pending);$state.RecordEnd=$state.BytePosition;$state.Pending=''
+        }
+        return
+    }
+    # Scan only JSON syntax tokens in native regex code; ordinary payload characters need no PowerShell loop.
+    if(!$script:HistoryJsonTokens){$script:HistoryJsonTokens=[regex]::new('["\\{}]',[Text.RegularExpressions.RegexOptions]::Compiled)}
+    $depth=$state.Depth;$inString=$state.InString;$escape=$state.Escape;$escapeIndex=-1
+    $start=if($depth -gt 0){0}else{-1}
+    foreach($token in $script:HistoryJsonTokens.Matches($text)){
+        $i=$token.Index;$c=$token.Value
+        if($depth -eq 0){
+            if($c -ne '{'){continue}
+            $start=$i;$depth=1;$state.RecordStart=$base+[Text.Encoding]::UTF8.GetByteCount($text.Substring(0,$i));continue
+        }
+        if($inString){
+            if($escape){$escape=$false;if($i -eq $escapeIndex+1){continue}}
+            if($c -eq '\'){$escape=$true;$escapeIndex=$i}
+            elseif($c -eq '"'){$inString=$false}
+        }else{
+            if($c -eq '"'){$inString=$true}
+            elseif($c -eq '{'){$depth++}
+            elseif($c -eq '}'){$depth--}
+        }
+        if($depth -eq 0){
+            Add-HistoryLogBuffer $state $text.Substring($start,$i-$start+1)
+            $state.RecordEnd=$base+[Text.Encoding]::UTF8.GetByteCount($text.Substring(0,$i+1))
+            Publish-HistoryJsonObject $state;$start=-1
+        }
+    }
+    if($escape -and $escapeIndex -lt $text.Length-1){$escape=$false}
+    if($start -ge 0){Add-HistoryLogBuffer $state $text.Substring($start)}
+    $state.Depth=$depth;$state.InString=$inString;$state.Escape=$escape
+}
+
+function Read-HistoryLog([hashtable]$state) {
+    if($state.Failed){return 0}
+    $total=0
+    try{
+        if(!$state.Stream){
+            if(![IO.File]::Exists($state.Path)){return 0}
+            $state.Stream=[IO.File]::Open($state.Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            $offset=if($state.Stream.Length -lt $state.Offset){0L}else{$state.Offset}
+            $null=$state.Stream.Seek($offset,[IO.SeekOrigin]::Begin)
+            $state.BytePosition=$offset;$state.LineOffset=$offset;$state.RecordStart=$offset;$state.RecordEnd=$offset;$state.LastReadError=''
+        }
+        if($state.Stream.Length -lt $state.Stream.Position){
+            $null=$state.Stream.Seek(0,[IO.SeekOrigin]::Begin);$state.Decoder.Reset()
+            $null=$state.Buffer.Clear();$state.Pending='';$state.Depth=0;$state.InString=$false;$state.Escape=$false;$state.Truncated=$false
+            $state.BytePosition=0L;$state.LineOffset=0L;$state.RecordStart=0L;$state.RecordEnd=0L;$state.StreamStart=$null;$state.StreamStartOffset=-1L
+            $state.StreamInterval=$null;$state.StreamIntervalEnd=-1L;$state.ClientStreamEnd=$null
+        }
+        while($total -lt (Get-ToolLimits).HistoryReadBytes){
+            $read=$state.Stream.Read($state.Bytes,0,$state.Bytes.Length)
+            if(!$read){break}
+            $total+=$read
+            $count=$state.Decoder.GetChars($state.Bytes,0,$read,$state.Chars,0,$false)
+            if($count){Add-HistoryLogText $state ([string]::new($state.Chars,0,$count))}
+        }
+    }catch{
+        # A sharing conflict during log creation can be retried on the next poll.
+        if(!$state.Stream -and $_.Exception.GetBaseException() -is [IO.IOException]){$state.LastReadError=$_.Exception.GetBaseException().Message;return 0}
+        $state.Failed=$true;Show-HistoryWriteError $_.Exception.Message
+    }
+    return $total
+}
+
+function Close-HistoryLog([hashtable]$state) {
+    if($state -and $state.Stream){$state.Stream.Dispose();$state.Stream=$null}
+}
+
+function Finish-HistoryLog([hashtable]$state,[bool]$cancelled,[int]$code) {
+    if(!$state -or $state.Failed){return}
+    if($state.LastReadError){Show-HistoryWriteError (Get-Text 'HistoryLogReadFailed' @($state.LastReadError))}
+    if($state.ClientStreamEnd){
+        $pending=$state.ClientStreamEnd
+        $id=Add-TestHistory $pending.Text client $state.Config $cancelled $code $pending.Truncated $state.Path -StreamStart $pending.Start -LogStart $pending.ByteStart -LogEnd $pending.ByteEnd
+        Add-HistoryId $state.Ids $id;$state.ClientStreamEnd=$null;$null=$state.Buffer.Clear()
+        return
+    }
+    if($state.Json -and $cancelled -and $state.StreamInterval){
+        $start=if($state.StreamStartOffset -ge 0){$state.StreamStartOffset}else{$state.RecordStart}
+        $id=Add-TestHistory $state.StreamInterval $state.Role $state.Config $true $code $state.Truncated $state.Path -StreamStart $state.StreamStart -LogStart $start -LogEnd $state.StreamIntervalEnd
+        Add-HistoryId $state.Ids $id;$null=$state.Buffer.Clear();$state.StreamInterval=$null
+    }
+    if(!$state.Json -and $state.Pending){$state.LineEnd=$state.BytePosition;Add-HistoryLogLine $state $state.Pending;$state.Pending=''}
+    Complete-HistoryLogTest $state $cancelled $code
+}
+
+function Read-TestHistory([switch]$Strict) {
+    $path=Join-Path $root 'history.json'
+    if(![IO.File]::Exists($path)){return [pscustomobject]@{version=1;items=@()}}
+    if((Get-Item -LiteralPath $path).Length -gt (Get-ToolLimits).HistoryBytes){throw (Get-Text 'HistoryFormatError')}
+    try{
+        $document=[IO.File]::ReadAllText($path)|ConvertFrom-Json
+        if($document.version -ne 1 -or $document.items -isnot [array] -or $document.items.Count -gt (Get-ToolLimits).HistoryCount){throw (Get-Text 'HistoryFormatError')}
+        $ids=@{};$valid=[Collections.Generic.List[object]]::new();$damaged=0
+        foreach($item in $document.items){
+            try{
+            if($item.id -cnotmatch '^[a-f0-9]{32}$' -or $ids.ContainsKey($item.id) -or
+                $item.time -isnot [string] -or $item.time -notmatch '^\d{4}-\d{2}-\d{2}T' -or
+                $item.output -isnot [string] -or $item.output.Length -gt (Get-ToolLimits).HistoryOutputCharacters -or
+                $item.summary.ru -isnot [string] -or $item.summary.en -isnot [string] -or
+                $item.summary.ru.Length -gt 8192 -or $item.summary.en.Length -gt 8192 -or
+                $item.log -isnot [string]){throw (Get-Text 'HistoryFormatError')}
+            if($null -ne $item.logStart -or $null -ne $item.logEnd -or $null -ne $item.logHash){
+                if($item.logStart -isnot [int] -and $item.logStart -isnot [long]){throw (Get-Text 'HistoryFormatError')}
+                if($item.logEnd -isnot [int] -and $item.logEnd -isnot [long]){throw (Get-Text 'HistoryFormatError')}
+                if(!$item.log -or $item.logStart -lt 0 -or $item.logEnd -le $item.logStart -or $item.logEnd-$item.logStart -gt (Get-ToolLimits).HistoryRangeBytes -or $item.logHash -isnot [string] -or $item.logHash -notmatch '^[A-Fa-f0-9]{64}$'){throw (Get-Text 'HistoryFormatError')}
+            }
+            $date=[datetime]::Parse($item.time,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
+            $null=ConvertTo-ProfileConfig $item.role $item.config
+            $ids[$item.id]=$true
+            $valid.Add($item)
+            }catch{$damaged++}
+        }
+        if($Strict -and $damaged){throw (Get-Text 'HistoryDamagedNotice' @($damaged))}
+        $document.items=@($valid.ToArray())
+        if(!$Strict){$document|Add-Member NoteProperty DamagedCount $damaged -Force}
+        return $document
+    }catch{throw (Get-Text 'HistoryReadError' @($_.Exception.Message))}
+}
+
+function Set-HistoryEnabled([bool]$enabled) {
+    $script:HistoryEnabled=$enabled
+    $env:IPERF_TOOL_HISTORY=if($enabled){'1'}else{'0'}
+}
+
+function Update-TestHistory([scriptblock]$update) {
+    $mutex=[Threading.Mutex]::new($false,'Local\iperf-tools-history');$owned=$false;$tmp=$null
+    try{
+        try{$owned=$mutex.WaitOne((Get-ToolLimits).PreferenceLockMilliseconds)}catch [Threading.AbandonedMutexException]{$owned=$true}
+        if(!$owned){throw (Get-Text 'HistoryBusy')}
+        $document=Read-TestHistory -Strict
+        $null=& $update $document
+        $document.items=@($document.items|Select-Object -Last (Get-ToolLimits).HistoryCount)
+        $json=$document|ConvertTo-Json -Depth 7
+        while([Text.Encoding]::UTF8.GetByteCount($json) -gt (Get-ToolLimits).HistoryBytes -and $document.items.Count -gt 1){
+            $document.items=@($document.items|Select-Object -Skip 1);$json=$document|ConvertTo-Json -Depth 7
+        }
+        if([Text.Encoding]::UTF8.GetByteCount($json) -gt (Get-ToolLimits).HistoryBytes){throw (Get-Text 'HistoryFormatError')}
+        [void][IO.Directory]::CreateDirectory($root)
+        $path=Join-Path $root 'history.json';$tmp=Join-Path $root ([guid]::NewGuid().ToString('N')+'.tmp')
+        [IO.File]::WriteAllText($tmp,$json)
+        if([IO.File]::Exists($path)){[IO.File]::Replace($tmp,$path,[Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($tmp,$path)}
+        $script:HistoryWriteWarning=$false
+    }finally{
+        try{if($tmp -and [IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}finally{if($owned){$mutex.ReleaseMutex()};$mutex.Dispose()}
+    }
+}
+
+function Get-HistoryTestText([string]$text,[string]$role) {
+    if($role -eq 'server' -and !$text.TrimStart().StartsWith('{')){
+        $state=Get-ServerState $text
+        if($state.ConnectionStart -ge 0){$text=$text.Substring($state.ConnectionStart)}
+        $next=[regex]::Match($text,'(?m)^[^\r\n]*?Server listening on .*')
+        if($next.Success){$text=$text.Substring(0,$next.Index)}
+    }
+    return $text
+}
+
+function Get-HistoryChunks([string]$text,[string]$role) {
+    if($role -ne 'server' -and !$text.TrimStart().StartsWith('{')){return $text}
+    $pattern=if($text.TrimStart().StartsWith('{')){'(?m)^\{'}else{'(?m)^[^\r\n]*?Accepted connection from .*'}
+    $starts=[regex]::Matches($text,$pattern)
+    if($starts.Count -lt 2){return $text}
+    for($i=0;$i -lt $starts.Count;$i++){
+        $end=if($i+1 -lt $starts.Count){$starts[$i+1].Index}else{$text.Length}
+        $text.Substring($starts[$i].Index,$end-$starts[$i].Index)
+    }
+}
+
+function Add-TestHistory([string]$text,[string]$role,$config,[bool]$cancelled,[int]$code,[bool]$truncated,[string]$log='', $StreamStart=$null,[long]$LogStart=-1,[long]$LogEnd=-1) {
+    if(!$script:HistoryEnabled){return $null}
+    $text=Get-HistoryTestText $text $role
+    if(!$config -or $text -notmatch '\d+(?:[.,]\d+)?\s*-\s*\d+(?:[.,]\d+)?\s+sec\s+\d|"bits_per_second"\s*:\s*\d'){return $null}
+    try{
+        $summaryText=$text;$summaryRole=$role;$parsed=$null
+        if($text.TrimStart().StartsWith('{')){
+            try{
+                $parsed=$text|ConvertFrom-Json
+                if($parsed.event){
+                    if($null -eq $parsed.data){return $null}
+                    $eventEnd=$parsed.data
+                    if($parsed.event -eq 'interval' -and $cancelled -and $null -ne $parsed.data.sum){
+                        $eventEnd=@{sum_received=$parsed.data.sum;sum_received_bidir_reverse=$parsed.data.sum_bidir_reverse}
+                        # This is the current observed interval, not an older completed server JSON object.
+                        $summaryRole='client'
+                    }
+                    elseif($parsed.event -ne 'end'){return $null}
+                    if(!$StreamStart){$StreamStart=@{test_start=@{bidir=($null -ne $eventEnd.sum_received_bidir_reverse -or $null -ne $eventEnd.sum_sent_bidir_reverse)}}}
+                    $summaryText=@{start=$StreamStart;end=$eventEnd}|ConvertTo-Json -Depth 64
+                }elseif($null -eq $parsed.end){return $null}
+            }catch{if(!$cancelled -and !$truncated){return $null}}
+        }
+        $config=ConvertTo-ProfileConfig $role $config
+        $summaries=@{};$oldLanguage=$script:UiLanguage;$oldCapture=$script:UiCapture
+        try{
+            foreach($language in @('ru','en')){
+                $script:UiLanguage=$language;$script:UiCapture=[Text.StringBuilder]::new()
+                Show-TestSummary ([Text.StringBuilder]::new($summaryText)) $cancelled $code $truncated $summaryRole
+                $summary=$script:UiCapture.ToString().Trim()
+                if($summary.Length -gt 8192){$summary=$summary.Substring(0,8192)}
+                $summaries[$language]=$summary
+            }
+        }finally{$script:UiLanguage=$oldLanguage;$script:UiCapture=$oldCapture}
+        $limit=(Get-ToolLimits).HistoryOutputCharacters
+        $excerpt=if($text.Length -gt $limit){$text.Substring($text.Length-$limit)}else{$text}
+        $entry=[pscustomobject][ordered]@{
+            id=[guid]::NewGuid().ToString('N');time=[datetime]::UtcNow.ToString('o');role=$role;config=$config
+            interrupted=$cancelled;exitCode=$code;truncated=$truncated;outputClipped=($text.Length -gt $limit)
+            summary=[pscustomobject]$summaries;output=$excerpt;log=$log
+        }
+        if($log -and $LogStart -ge 0 -and $LogEnd -gt $LogStart){
+            $rangeHash=Get-HistoryRangeHash $log $LogStart $LogEnd
+            if($rangeHash){$entry|Add-Member NoteProperty logStart $LogStart;$entry|Add-Member NoteProperty logEnd $LogEnd;$entry|Add-Member NoteProperty logHash $rangeHash}
+        }
+        Update-TestHistory {param($document);$document.items=@($document.items)+@($entry)}
+        return $entry.id
+    }catch{Show-HistoryWriteError $_.Exception.Message;return $null}
+}
+
+function Show-HistoryWriteError([string]$message) {
+    if(!$script:HistoryWriteWarning){Write-UiText (Get-Text 'HistoryWriteError' @($message)) -Role muted;$script:HistoryWriteWarning=$true}
+}
+
+function Set-HistoryLog([string[]]$ids,[string]$path) {
+    if(!$script:HistoryEnabled){return}
+    if(!$path -or !$ids.Count){return}
+    try{
+        $length=if([IO.File]::Exists($path)){(Get-Item -LiteralPath $path).Length}else{0L}
+        $hash=if($ids.Count -eq 1 -and $length -gt 0){Get-HistoryRangeHash $path 0 $length}else{''}
+        $savedText=if($length -gt 0 -and $length -le (Get-ToolLimits).HistoryRangeBytes){[IO.File]::ReadAllText($path)}else{''}
+        Update-TestHistory {
+            param($document)
+            foreach($entry in $document.items){
+                if($ids -contains $entry.id){
+                    $entry.log=$path
+                    foreach($field in @('logStart','logEnd','logHash')){$entry.PSObject.Properties.Remove($field)}
+                    if($hash -and $entry.role -eq 'client'){$entry|Add-Member NoteProperty logStart 0L;$entry|Add-Member NoteProperty logEnd $length;$entry|Add-Member NoteProperty logHash $hash}
+                    elseif($savedText -and !$entry.outputClipped -and $entry.output){
+                        $at=$savedText.IndexOf($entry.output,[StringComparison]::Ordinal)
+                        # Only an unambiguous exact match is safe to associate with this measurement.
+                        if($at -ge 0 -and $savedText.IndexOf($entry.output,$at+1,[StringComparison]::Ordinal) -lt 0){
+                            $start=[Text.Encoding]::UTF8.GetByteCount($savedText.Substring(0,$at));$end=$start+[Text.Encoding]::UTF8.GetByteCount($entry.output)
+                            $rangeHash=Get-HistoryRangeHash $path $start $end
+                            if($rangeHash){$entry|Add-Member NoteProperty logStart ([long]$start);$entry|Add-Member NoteProperty logEnd ([long]$end);$entry|Add-Member NoteProperty logHash $rangeHash}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    catch{Show-HistoryWriteError $_.Exception.Message}
+}
+
+function Show-HistoryText([string]$title,[string]$text) {
+    Show-Header $title
+    Write-UiText ([regex]::Replace($text,'(?m)^','  '))
+    Show-BackHint
+    $null=Read-MenuChoice
+}
+
+function Show-HistoryEntry($entry) {
+    $notice=''
+    while($true){
+        Show-Header (Get-Text 'HistoryTitle')
+        $profile=[pscustomobject]@{role=$entry.role;config=$entry.config}
+        $roleTitle=Get-Text $(if($entry.role -eq 'client'){'ClientMenuTitle'}else{'ServerMenuTitle'})
+        $date=([datetime]::Parse($entry.time,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')
+        Write-UiPanel ($roleTitle+' · '+$date) @((Get-ProfileDetails $profile))
+        Write-UiText $entry.summary.($script:UiLanguage)
+        if($entry.outputClipped){Write-UiText (Get-Text 'HistoryExcerptNotice') -Role muted}
+        if($entry.log){Write-UiText (Get-Text 'HistoryLogPath' @($entry.log)) -Role muted}
+        Write-UiText ''
+        Write-UiPanel (Get-Text 'MenuSectionTitle') @((Get-Text 'HistoryRepeat'),(Get-Text 'HistorySaveProfile'),(Get-Text 'HistoryOpenLog'))
+        if($notice){Write-UiText ('  '+$notice) -Role muted}
+        Show-BackHint;$choice=Read-MenuChoice;$notice=''
+        if($null -eq $choice){return}
+        try{
+            switch($choice){
+                '1'{Start-RoleSession $entry.role (ConvertTo-ProfileConfig $entry.role $entry.config);return}
+                '2'{$notice=Save-ConfigurationProfile $entry.role $entry.config -Edit}
+                '3'{
+                    $text=Read-HistoryResult $entry
+                    Show-HistoryText (Get-Text 'HistoryOpenLogTitle') $text
+                }
+            }
+        }catch{$notice=Get-Text 'ProfileActionError' @($_.Exception.Message)}
+    }
+}
+
+function Show-TestHistory {
+    if(!$script:HistoryEnabled){$script:MainNotice=Get-Text 'HistoryDisabled';return}
+    $page=0
+    while($true){
+        $document=Read-TestHistory
+        $items=@($document.items);[array]::Reverse($items)
+        $pages=[Math]::Max(1,[int][Math]::Ceiling($items.Count/4.0));$page=[Math]::Min($page,$pages-1)
+        $entries=@($items|Select-Object -Skip ($page*4) -First 4)
+        Show-Header (Get-Text 'HistoryTitle')
+        $rows=[Collections.Generic.List[object]]::new();$number=0
+        if($document.DamagedCount){Write-UiText ('  '+(Get-Text 'HistoryDamagedNotice' @($document.DamagedCount))) -Role muted;Write-UiText ''}
+        foreach($entry in $entries){
+            $number++;$date=([datetime]::Parse($entry.time,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime().ToString('MM-dd HH:mm')
+            $role=Get-Text $(if($entry.role -eq 'client'){'ClientMenuTitle'}else{'ServerMenuTitle'})
+            $status=if($entry.interrupted){Get-Text 'InterruptedStatus'}elseif($entry.exitCode -eq 0){Get-Text 'CompletedStatus'}else{Get-Text 'ErrorStatus' @($entry.exitCode)}
+            $rows.Add([pscustomobject]@{Text=('{0}. {1} · {2} · {3}' -f $number,$date,$role,$status);Clip=$true})
+            $detail=Get-ProfileDetails ([pscustomobject]@{role=$entry.role;config=$entry.config})
+            $rows.Add([pscustomobject]@{Text=$detail;Role='muted';Clip=$true})
+            $metricPattern='\d.*'+[regex]::Escape((Get-Text 'BitsUnit'))
+            $metric=@($entry.summary.($script:UiLanguage) -split '\r?\n'|Where-Object {$_ -match $metricPattern})
+            if($metric.Count){$rows.Add([pscustomobject]@{Text=($metric -join ' · ');Role='muted';Clip=$true})}
+        }
+        if(!$rows.Count){$rows.Add([pscustomobject]@{Text=(Get-Text 'HistoryEmpty');Role='muted'})}
+        Write-UiPanel (Get-Text 'HistoryTitle') $rows.ToArray()
+        Write-UiText ''
+        $controls=@((Get-Text 'BackHint'))
+        if($pages -gt 1){$controls=@((Get-Text 'ProfilePageHint' @(($page+1),$pages)))+$controls}
+        Write-UiPanel (Get-Text 'ControlsTitle') $controls
+        $choice=Read-MenuChoice -Paged:($pages -gt 1)
+        if($null -eq $choice){return}
+        if($choice -eq 'previous'){$page=($page+$pages-1)%$pages;continue}
+        if($choice -eq 'next'){$page=($page+1)%$pages;continue}
+        $index=[int]$choice-1
+        if($index -ge 0 -and $index -lt $entries.Count){Show-HistoryEntry $entries[$index]}
+    }
+}
+
 function Resolve-IperfPath([string]$path) {
     if ([string]::IsNullOrWhiteSpace($path)) { return }
     try {
@@ -2281,6 +2832,7 @@ function Find-Iperf {
 
 $script:InheritedLanguage = $env:IPERF_TOOL_LANG
 $script:InheritedTheme = $env:IPERF_TOOL_THEME
+$script:InheritedHistory = $env:IPERF_TOOL_HISTORY
 if (!(Initialize-Interface)) { exit 0 }
 $script:exe = Find-Iperf
 if (!$exe) { exit 0 }
@@ -2322,10 +2874,15 @@ while($true){
     $script:RoleNoticeText=$null
     Write-UiText ''
     Write-MenuFooter
+    if($script:MainNotice){
+        if(!$script:MainNoticeTimer){$script:MainNoticeTimer=[Diagnostics.Stopwatch]::StartNew()}
+        Write-UiText ('  '+$script:MainNotice) -Role muted
+    }
     $choice=Read-MenuChoice -MainMenu -ServerSettingsStamp $serverSettingsStamp
     if($choice -eq 'refresh'){continue}
+    $script:MainNotice=$null;$script:MainNoticeTimer=$null
     if($null -eq $choice){break}
-    if($choice -notmatch '^[1-8]$'){Write-UiText (Get-Text 'UnavailableMenuItem');Wait-ForKey;continue}
+    if($choice -notmatch '^[1-9]$'){Write-UiText (Get-Text 'UnavailableMenuItem');Wait-ForKey;continue}
     try{
         switch($choice){
             '1'{Invoke-RoleAction 'client' 'new'}
@@ -2335,7 +2892,8 @@ while($true){
             '5'{Invoke-RoleAction 'server' 'repeat'}
             '6'{Invoke-RoleAction 'server' 'edit'}
             '7'{Show-Profiles}
-            '8'{Show-UiOptions}
+            '8'{Show-TestHistory}
+            '9'{Show-UiOptions}
         }
     }catch{Write-UiText (Get-Text 'MainActionError' @($_));Wait-ForKey}
 }
